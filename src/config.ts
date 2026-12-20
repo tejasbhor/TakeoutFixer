@@ -5,7 +5,7 @@ export const APP_CONFIG = {
     edition: "v1.0",
     links: {
         github: "https://github.com/tejasbhor/TakeoutFixer",
-        website: "https://takeoutfixer.app",
+        website: "https://github.com/tejasbhor/TakeoutFixer#readme",
         feedback: "https://github.com/tejasbhor/TakeoutFixer/issues",
         updates: "https://github.com/tejasbhor/TakeoutFixer/releases",
         terms: "#",

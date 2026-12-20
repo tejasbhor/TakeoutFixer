@@ -9,7 +9,6 @@ pub fn run() {
         .with_env_filter(
             tracing_subscriber::EnvFilter::from_default_env()
                 .add_directive("little_exif=off".parse().unwrap())
-                .add_directive("tauri_plugin_updater=off".parse().unwrap())
         )
         .with_writer(std::io::stderr)
         .try_init()
@@ -21,8 +20,6 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             #[allow(unused_variables)]
             let window = tauri::Manager::get_webview_window(app, "main").unwrap();

@@ -1,3 +1,4 @@
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { validationStep } from "./lib/validation";
 import { useState, useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
@@ -36,11 +37,8 @@ import ScanSummary from "./components/ScanSummary";
 import WarningModal from "./components/WarningModal";
 import SettingsPage from "./components/SettingsPage";
 import LegalPage from "./components/LegalPage";
-import UpdateModal from "./components/UpdateModal";
 import HistoryPage from "./components/HistoryPage";
 import { APP_CONFIG } from "./config";
-import { getUpdateMetadata } from "./lib/updater";
-import { Update } from "@tauri-apps/plugin-updater";
 
 type AppState = "idle" | "configuring" | "validating" | "processing" | "complete" | "error" | "settings" | "terms" | "privacy" | "history";
 
@@ -70,7 +68,6 @@ export default function App() {
   const [notifications, setNotifications] = useState(true);
   const [hwAcceleration, setHwAcceleration] = useState(true);
   const [validationResult, setValidationResult] = useState<ValidationResult | null>(null);
-  const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [isCheckingUpdate, setIsCheckingUpdate] = useState(false);
   const [jobConfig, setJobConfig] = useState<JobConfig>({
     inputPaths: [],
@@ -105,11 +102,6 @@ export default function App() {
       setEffectiveTheme(theme as 'dark' | 'light');
     }
   }, [theme]);
-
-  // Check for updates on mount
-  useEffect(() => {
-    handleCheckUpdate(false);
-  }, []);
 
   // Listen for progress events from Rust
   useEffect(() => {
@@ -195,32 +187,14 @@ export default function App() {
     setAppState("idle");
   };
 
-  const handleCheckUpdate = async (manual: boolean) => {
+  const openReleases = async () => {
+    setIsCheckingUpdate(true);
     try {
-      if (manual) setIsCheckingUpdate(true);
-      
-      // Artificial delay for better UX and to prevent glitching if response is instant
-      await new Promise(r => setTimeout(r, 800));
-      
-      const update = await getUpdateMetadata();
-      if (update) {
-        setAvailableUpdate(update);
-      } else if (manual) {
-        sendNotification({
-          title: "System Update",
-          body: 'You are on the latest version.'
-        });
-      }
-    } catch (error) {
-      console.error('Update check failed:', error);
-      if (manual) {
-        sendNotification({
-          title: "Update Error",
-          body: 'Unable to connect to the update server. Please check your connection.'
-        });
-      }
+      await openUrl(APP_CONFIG.links.updates);
+    } catch {
+      window.alert("Open this page in your browser to download updates: " + APP_CONFIG.links.updates);
     } finally {
-      if (manual) setIsCheckingUpdate(false);
+      setIsCheckingUpdate(false);
     }
   };
 
@@ -582,7 +556,7 @@ export default function App() {
                     onHwAccelerationChange={setHwAcceleration}
                     onNavigate={(page: AppState) => setAppState(page)}
                     platform={platform}
-                    onCheckUpdate={() => handleCheckUpdate(true)}
+                    onCheckUpdate={openReleases}
                     isCheckingUpdate={isCheckingUpdate}
                 />
               </motion.div>
@@ -645,12 +619,6 @@ export default function App() {
             warnings={validationResult.warnings} 
             onConfirm={handleConfirmWarning} 
             onCancel={handleCancelWarning}
-          />
-        )}
-        {availableUpdate && (
-          <UpdateModal 
-            update={availableUpdate} 
-            onClose={() => setAvailableUpdate(null)} 
           />
         )}
       </AnimatePresence>

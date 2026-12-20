@@ -153,12 +153,12 @@ export default function SettingsPage({
                     disabled={isCheckingUpdate}
                     className="ml-auto fluent-btn-secondary h-9 px-6 text-xs font-bold disabled:opacity-50"
                 >
-                    {isCheckingUpdate ? "Checking..." : "Check for Updates"}
+                    {isCheckingUpdate ? "Opening..." : "View releases"}
                 </button>
             </div>
 
             <SettingsLink icon={<Github />} title="GitHub Repository" desc="View source code and contribute." onClick={() => window.open(APP_CONFIG.links.github, '_blank')} />
-            <SettingsLink icon={<Globe />} title="Official Website" desc="Documentation and support." onClick={() => window.open(APP_CONFIG.links.website, '_blank')} />
+            <SettingsLink icon={<Globe />} title="User guide" desc="Documentation and support." onClick={() => window.open(APP_CONFIG.links.website, '_blank')} />
             <SettingsLink icon={<MessageSquare />} title="Feedback & Support" desc="Report issues or request features." onClick={() => window.open(APP_CONFIG.links.feedback, '_blank')} />
           </div>
         </section>

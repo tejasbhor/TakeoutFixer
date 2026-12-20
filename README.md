@@ -4,9 +4,9 @@ Google Photos can export the original capture date in a separate JSON file. Take
 
 [Download a release](https://github.com/tejasbhor/TakeoutFixer/releases) · [Export guide](#exporting-your-google-photos-library) · [Contribute](CONTRIBUTING.md)
 
-**Before you start** · Keep your original export. Test a copy of a small album in a separate output folder and check the dates and file count before processing the full library. The latest published build may differ from the source on this branch.
+**Before you start** · Keep your original export. Test a copy of a small album in a separate output folder and check the dates and file count before processing the full library. Use Settings → View releases to check for new installers. Updates are installed manually.
 
-## Import checks on the main branch
+## Import checks in 1.0.2
 
 The source now reads every ZIP entry before processing. That adds time on large exports. Folder imports also need temporary space for a working copy. Choose a separate, empty destination outside the source library.
 
@@ -113,7 +113,7 @@ This repository utilizes **GitHub Actions** for automated multi-platform builds.
 
 To initiate a release:
 
-1. Update version strings in `package.json` and `src-tauri/tauri.conf.json`.
+1. Update package.json, Cargo.toml, tauri.conf.json and both lockfiles.
 2. Push a new semantic version tag:
 ```bash
    git tag -a v1.0.0 -m "Release v1.0.0"
