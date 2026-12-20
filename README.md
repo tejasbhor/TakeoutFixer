@@ -6,6 +6,12 @@ Google Photos can export the original capture date in a separate JSON file. Take
 
 **Before you start** · Keep your original export. Test a copy of a small album in a separate output folder and check the dates and file count before processing the full library. The latest published build may differ from the source on this branch.
 
+## Import checks on the main branch
+
+The source now reads every ZIP entry before processing. That adds time on large exports. Folder imports also need temporary space for a working copy. Choose a separate, empty destination outside the source library.
+
+Preview checks the files without exporting media or a report. Keep the original export until you have checked the restored dates, file count and any unmatched metadata. These changes are newer than the v1.0.1 installers.
+
 ## Exporting Your Google Photos Library
 
 Before using TakeoutFixer, you need to export your library from Google Photos via Google Takeout. Follow the steps below.

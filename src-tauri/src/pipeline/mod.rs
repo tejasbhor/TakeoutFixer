@@ -35,6 +35,20 @@ pub fn run_pipeline(
         return Err(anyhow::anyhow!("Validation failed with errors"));
     }
     
+    if !config.dry_run {
+        let dest = std::path::Path::new(config.output_path.trim());
+        anyhow::ensure!(dest.is_absolute(), "Select an output folder.");
+        if let [input] = config.input_paths.as_slice() {
+            let source = std::path::Path::new(input);
+            if source.is_dir() {
+                let source = source.canonicalize()?;
+                let dest = dest.canonicalize()?;
+                anyhow::ensure!(!dest.starts_with(&source) && !source.starts_with(&dest),
+                    "Choose a separate output folder outside the original library.");
+            }
+        }
+    }
+
     // Stage 2: Extract
     let job = tempfile::Builder::new().prefix("takeoutfixer-").tempdir()?;
     let workspace = job.path();

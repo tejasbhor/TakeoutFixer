@@ -10,18 +10,21 @@ pub fn validate_input(input_paths: &[String]) -> Result<ValidationResult> {
         .map(|p| PathBuf::from(p))
         .collect();
 
-    // If a single directory is given, return it for direct scanning (no ZIP extraction needed)
+    // Folder imports also need workspace space for the private copy.
     if paths.len() == 1 && paths[0].is_dir() {
+        let bytes = dir_size(&paths[0]);
+        let mut warnings = Vec::new();
+        check_workspace_space(bytes, &mut warnings);
         return Ok(ValidationResult {
             archives: vec![ArchiveInfo {
                 path: paths[0].to_string_lossy().to_string(),
-                size_bytes: dir_size(&paths[0]),
+                size_bytes: bytes,
                 segment_index: None,
                 is_valid: true,
                 error: None,
             }],
-            warnings: vec![],
-            estimated_extracted_gb: 0.0,
+            warnings,
+            estimated_extracted_gb: bytes as f64 / 1_073_741_824.0,
             has_errors: false,
         });
     }
@@ -34,7 +37,7 @@ pub fn validate_input(input_paths: &[String]) -> Result<ValidationResult> {
 
     let mut archives: Vec<ArchiveInfo> = Vec::new();
     let mut warnings: Vec<ValidationWarning> = Vec::new();
-    let mut total_compressed: u64 = 0;
+    let mut extracted_bytes: u64 = 0;
     let mut has_errors = false;
 
     for (idx, path) in paths.iter().enumerate() {
@@ -52,10 +55,10 @@ pub fn validate_input(input_paths: &[String]) -> Result<ValidationResult> {
         }
 
         let size = path.metadata().map(|m| m.len()).unwrap_or(0);
-        total_compressed += size;
 
         match verify_zip_crc(&path) {
-            Ok(()) => {
+            Ok(bytes) => {
+                extracted_bytes = extracted_bytes.saturating_add(bytes);
                 archives.push(ArchiveInfo {
                     path: path.to_string_lossy().to_string(),
                     size_bytes: size,
@@ -84,34 +87,12 @@ pub fn validate_input(input_paths: &[String]) -> Result<ValidationResult> {
         }
     }
 
-    // Estimated extracted size: compressed × 1.5
-    let estimated_bytes = (total_compressed as f64) * 1.5;
-    let estimated_gb = estimated_bytes / 1_073_741_824.0;
-
-    // Disk space check
-    if let Some(first_path) = paths.first() {
-        if let Some(parent) = first_path.parent() {
-            if let Ok(free) = free_space(parent) {
-                let headroom = free as f64 - estimated_bytes;
-                let headroom_pct = headroom / (free as f64 + 1.0);
-                if headroom_pct < 0.10 {
-                    warnings.push(ValidationWarning {
-                        kind: WarningKind::LowDiskSpace,
-                        message: format!(
-                            "Low disk space: estimated {:.1} GB needed, {:.1} GB free",
-                            estimated_gb,
-                            free as f64 / 1_073_741_824.0
-                        ),
-                    });
-                }
-            }
-        }
-    }
+    check_workspace_space(extracted_bytes, &mut warnings);
 
     Ok(ValidationResult {
         archives,
         warnings,
-        estimated_extracted_gb: estimated_gb,
+        estimated_extracted_gb: extracted_bytes as f64 / 1_073_741_824.0,
         has_errors,
     })
 }
@@ -196,7 +177,8 @@ fn same_content(a: &Path, b: &Path, mut remaining: u64) -> std::io::Result<bool>
 }
 
 /// Verify a ZIP file's CRC integrity without fully extracting it.
-fn verify_zip_crc(path: &Path) -> Result<()> {
+fn verify_zip_crc(path: &Path) -> Result<u64> {
+    let mut total = 0_u64;
     let file = std::fs::File::open(path)
         .with_context(|| format!("Cannot open {}", path.display()))?;
     let mut zip = zip::ZipArchive::new(file)
@@ -210,8 +192,23 @@ fn verify_zip_crc(path: &Path) -> Result<()> {
         let read = std::io::copy(&mut entry, &mut std::io::sink())
             .with_context(|| format!("Failed to read entry {i}"))?;
         anyhow::ensure!(read == entry.size(), "Incomplete entry {i}");
+        total = total.saturating_add(read);
     }
-    Ok(())
+    Ok(total)
+}
+
+fn check_workspace_space(bytes: u64, warnings: &mut Vec<ValidationWarning>) {
+    if let Ok(free) = free_space(&std::env::temp_dir()) {
+        if bytes >= free.saturating_sub(free / 10) {
+            warnings.push(ValidationWarning {
+                kind: WarningKind::LowDiskSpace,
+                message: format!(
+                    "Temporary workspace needs {:.1} GiB. Available space is {:.1} GiB.",
+                    bytes as f64 / 1_073_741_824.0, free as f64 / 1_073_741_824.0
+                ),
+            });
+        }
+    }
 }
 
 fn dir_size(path: &Path) -> u64 {
@@ -234,14 +231,15 @@ fn free_space(path: &Path) -> Result<u64> {
         let mut free_bytes_caller: u64 = 0;
         let mut total_bytes: u64 = 0;
         let mut free_bytes_total: u64 = 0;
-        unsafe {
+        let ok = unsafe {
             windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
                 wide.as_ptr(),
                 &mut free_bytes_caller,
                 &mut total_bytes,
                 &mut free_bytes_total,
-            );
-        }
+            )
+        };
+        if ok == 0 { return Err(std::io::Error::last_os_error().into()); }
         Ok(free_bytes_caller)
     }
     #[cfg(not(target_os = "windows"))]

@@ -66,3 +66,28 @@ fn unicode_and_explicit_siblings_do_not_interrupt_discovery() {
     assert_eq!(result.archives.len(), 3);
     assert!(validate_input(&[]).is_err());
 }
+
+#[test]
+fn preview_leaves_the_source_and_report_untouched() {
+    use std::sync::{Arc, atomic::AtomicBool};
+    use takeout_fixer_lib::types::{JobConfig, DuplicateAction, OutputMode};
+    use takeout_fixer_lib::pipeline::run_pipeline;
+    let source = tempfile::tempdir().unwrap();
+    let photo = source.path().join("IMG_20230514_154509.jpg");
+    fs::write(&photo, b"example").unwrap();
+    let mut config = JobConfig {
+        input_paths: vec![source.path().to_str().unwrap().into()],
+        output_path: source.path().to_str().unwrap().into(),
+        dry_run: true, output_mode: OutputMode::Flat,
+        duplicate_action: DuplicateAction::MoveToFolder, hw_acceleration: false,
+    };
+    let (tx, _rx) = tokio::sync::mpsc::channel(64);
+    let summary = run_pipeline(config.clone(), tx.clone(), Arc::new(AtomicBool::new(false))).unwrap();
+    assert_eq!(summary.processed_ok, 1);
+    assert!(summary.log_path.is_empty());
+    config.dry_run = false;
+    let error = run_pipeline(config, tx, Arc::new(AtomicBool::new(false))).unwrap_err();
+    assert!(error.to_string().contains("separate output folder"));
+    assert_eq!(fs::read(photo).unwrap(), b"example");
+    assert!(!source.path().join("processing-report.log").exists());
+}
