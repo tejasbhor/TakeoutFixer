@@ -129,7 +129,7 @@ pub struct MediaFile {
     pub resolved_metadata: Option<ResolvedMetadata>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum MatchStrategy {
     ExactWithExtension,
     ExactWithoutExtension,

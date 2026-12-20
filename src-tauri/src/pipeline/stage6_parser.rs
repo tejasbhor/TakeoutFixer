@@ -218,17 +218,26 @@ fn get_exif_datetime(path: &Path, tag_name: &[u8]) -> Option<DateTime<Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-    use crate::types::{FileCategory, Timestamp, GeoData};
+    use crate::types::FileCategory;
 
     #[test]
     fn test_parse_and_resolve_json_fallback_and_gps() {
-        // We can test the internal logic by mocking the JSON creation and running the parser
-        // For unit testing here, we'll mainly test the parse logic by constructing SidecarJson directly.
-        // Since `parse_and_resolve` reads from disk, it's easier to verify behavior by writing a temp JSON
-        // but for now, testing the geo and timestamp fields manually is good enough.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.jpg.json");
+        std::fs::write(&path, r#"{
+            "creationTime":{"timestamp":"1700000000"},
+            "geoData":{"latitude":0,"longitude":0},
+            "geoDataExif":{"latitude":19.1,"longitude":73.2}
+        }"#).unwrap();
+        let mut media = MediaFile {
+            source_path: dir.path().join("photo.jpg"),
+            category: FileCategory::Image,
+            size_bytes: 0, hash: 0, albums: vec![], sidecar_path: Some(path),
+            match_strategy: None, resolved_metadata: None,
+        };
+        parse_and_resolve(&mut media).unwrap();
+        let meta = media.resolved_metadata.unwrap();
+        assert_eq!(meta.datetime_original.unwrap().timestamp(), 1700000000);
+        assert_eq!((meta.latitude, meta.longitude), (Some(19.1), Some(73.2)));
     }
-
-    // A full unit test for metadata parsing requires mocking file system or reading actual files.
-    // Instead of doing that, let's at least ensure it builds.
 }

@@ -85,21 +85,31 @@ pub fn match_metadata(
         if media.sidecar_path.is_some() { continue; }
         let name = media.source_path.file_name().unwrap().to_string_lossy();
         
-        let mut best_match: Option<(usize, usize)> = None;
-        
+        let stem = media.source_path.file_stem().unwrap().to_string_lossy();
+        let mut best_match = None;
+        let mut best_distance = 3;
         for (i, json) in available_jsons.iter().enumerate() {
+            if json.parent() != media.source_path.parent() { continue; }
             let json_name = json.file_name().unwrap().to_string_lossy();
             let json_stem = json_name.strip_suffix(".json").unwrap_or(&json_name);
-            let dist = levenshtein(&name, json_stem);
-            
-            if dist <= 2 {
-                if best_match.is_none() || dist < best_match.unwrap().1 {
-                    best_match = Some((i, dist));
-                }
+            let dist = if !json_stem.contains('.') {
+                // A short or ambiguous stem is not enough evidence to copy metadata.
+                if stem.chars().count() < 8 { continue; }
+                let d = levenshtein(&stem, json_stem);
+                if d > 1 { continue; }
+                d
+            } else {
+                levenshtein(&name, json_stem)
+            };
+            if dist < best_distance {
+                best_distance = dist;
+                best_match = Some(i);
+            } else if dist == best_distance {
+                best_match = None;
             }
         }
-        
-        if let Some((idx, _)) = best_match {
+
+        if let Some(idx) = best_match {
             media.sidecar_path = Some(available_jsons.remove(idx));
             media.match_strategy = Some(MatchStrategy::FuzzyLevenshtein);
         }
@@ -217,7 +227,7 @@ mod tests {
     fn make_json(name: &str) -> FileEntry {
         FileEntry {
             path: PathBuf::from(name),
-            category: FileCategory::Json,
+            category: FileCategory::JsonSidecar,
             size_bytes: 100,
             hash: None,
             album: None,
@@ -280,5 +290,13 @@ mod tests {
 
         assert_eq!(result.orphaned_sidecars.len(), 1);
         assert_eq!(result.orphaned_sidecars[0].file_name().unwrap(), "orphaned.json");
+    }
+
+    #[test]
+    fn ambiguous_fuzzy_matches_are_left_unassigned() {
+        let result = match_metadata(vec![make_media("holiday1.jpg")],
+            vec![make_json("holiday2.json"), make_json("holiday3.json")]);
+        assert!(result.matched_files[0].sidecar_path.is_none());
+        assert_eq!(result.orphaned_sidecars.len(), 2);
     }
 }
