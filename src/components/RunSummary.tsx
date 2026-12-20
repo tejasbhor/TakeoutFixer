@@ -33,7 +33,7 @@ export default function RunSummaryView({ summary, onReset }: RunSummaryProps) {
           </div>
           <div>
             <h4 className="font-bold text-sm text-amber-500 uppercase tracking-wider">Scan & Preview Concluded</h4>
-            <p className="text-xs text-amber-500/70">Scan successful. No files were modified on your disk.</p>
+            <p className="text-xs text-amber-500/70">Preview only. No photos or report were exported.</p>
           </div>
         </div>
       )}
@@ -42,19 +42,19 @@ export default function RunSummaryView({ summary, onReset }: RunSummaryProps) {
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4" role="list">
         <div className="md:col-span-2 grid grid-cols-2 gap-4">
             <SummaryCard 
-                label="Photos Repaired" 
+                label={summary.dryRun ? "Files previewed" : "Files processed"}
                 value={summary.processedOk} 
                 icon={<CheckCircle2 className="w-5 h-5" />}
                 color="text-emerald-500"
             />
             <SummaryCard 
-                label="Space Saved" 
+                label="Duplicate files"
                 value={summary.duplicatesRemoved} 
                 icon={<Trash2 className="w-5 h-5" />}
                 color="text-blue-500"
             />
             <SummaryCard 
-                label="Warnings Found" 
+                label="Errors"
                 value={summary.errors} 
                 icon={<AlertTriangle className="w-5 h-5" />}
                 color="text-amber-500"
@@ -75,17 +75,19 @@ export default function RunSummaryView({ summary, onReset }: RunSummaryProps) {
                 <CheckCircle2 className="w-32 h-32" />
             </div>
             <div className="relative">
-                <h3 className="text-xl font-bold mb-2 text-white">Ready for Import</h3>
-                <p className="text-white/80 text-sm leading-relaxed">Your photos are now optimized with internal metadata and ready for your favorite gallery app.</p>
+                <h3 className="text-xl font-bold mb-2 text-white">{summary.dryRun ? "Preview complete" : "Processing complete"}</h3>
+                <p className="text-white/80 text-sm leading-relaxed">{summary.dryRun ? "Review these results before exporting." : "Check the results and keep your original export until you’ve verified the files."}</p>
             </div>
-            <button 
-                onClick={() => openOutputFolder(summary.outputPath || "")}
-                className="relative mt-8 py-4 bg-white font-bold rounded-2xl flex items-center justify-center gap-3 hover:bg-zinc-100 transition-colors shadow-xl"
-                style={{ color: 'var(--fluent-accent)' }}
-            >
-                <span>Open Destination</span>
-                <ExternalLink className="w-4 h-4" />
-            </button>
+            {!summary.dryRun && summary.outputPath && (
+              <button
+                  onClick={() => openOutputFolder(summary.outputPath || "")}
+                  className="relative mt-8 py-4 bg-white font-bold rounded-2xl flex items-center justify-center gap-3 hover:bg-zinc-100 transition-colors shadow-xl"
+                  style={{ color: 'var(--fluent-accent)' }}
+              >
+                  <span>Open Destination</span>
+                  <ExternalLink className="w-4 h-4" />
+              </button>
+            )}
         </div>
       </div>
 
@@ -127,20 +129,22 @@ export default function RunSummaryView({ summary, onReset }: RunSummaryProps) {
               <div className="p-6 pt-0 space-y-4 max-h-64 overflow-y-auto custom-scrollbar" style={{ borderTop: '1px solid var(--card-border)' }}>
                   <div className="flex items-center justify-between mb-4 pt-4">
                     <span className="text-[10px] uppercase tracking-widest font-bold text-zinc-500">Detail Metrics</span>
-                    <button 
-                        onClick={() => openOutputFolder(summary.logPath)}
-                        className="text-[10px] uppercase tracking-widest font-bold text-blue-500 hover:underline"
-                    >
-                        Open Full Log File
-                    </button>
+                    {summary.logPath && (
+                      <button
+                          onClick={() => openOutputFolder(summary.logPath)}
+                          className="text-[10px] uppercase tracking-widest font-bold text-blue-500 hover:underline"
+                      >
+                          Open Full Log File
+                      </button>
+                    )}
                   </div>
                   <LogItem label="Total items analyzed" value={summary.totalInputFiles} />
-                  <LogItem label="Unique media preserved" value={summary.processedOk} />
-                  <LogItem label="Redundant copies purged" value={summary.duplicatesRemoved} />
-                  <LogItem label="Undated items repaired" value={summary.undatedFiles} color="text-blue-400" />
+                  <LogItem label="Unique files processed" value={summary.processedOk} />
+                  <LogItem label="Duplicate files detected" value={summary.duplicatesRemoved} />
+                  <LogItem label="Files without a date" value={summary.undatedFiles} color="text-blue-400" />
                   <LogItem label="Raw digital formats" value={summary.rawFiles} />
-                  <LogItem label="Metadata-only matches" value={summary.unmatchedSidecars} color="text-amber-500" />
-                  <LogItem label="Output directory" value={summary.outputPath} isPath />
+                  <LogItem label="Unmatched metadata files" value={summary.unmatchedSidecars} color="text-amber-500" />
+                  {!summary.dryRun && <LogItem label="Output directory" value={summary.outputPath} isPath />}
               </div>
             </motion.div>
           )}
