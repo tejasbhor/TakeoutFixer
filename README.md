@@ -6,6 +6,12 @@ Google Photos can export the original capture date in a separate JSON file. Take
 
 **Before you start** · Keep your original export. Test a copy of a small album in a separate output folder and check the dates and file count before processing the full library.
 
+## Why check the last photo before importing the first?
+
+A ZIP can open normally even when a photo near the end is damaged. TakeoutFixer 1.0.2 [reads each entry to the end](src-tauri/src/pipeline/stage1_validator.rs#L180) so the ZIP reader can check its checksum. It discards the decoded bytes during this pass. Extraction reads them again, which adds time but catches damage before the import starts.
+
+The [regression test](src-tauri/tests/archive_inputs.rs) builds a ZIP with 21 entries, verifies the original, then changes one byte in the last entry. Validation must reject the damaged copy. Passing this check still leaves a separate question of whether each photo matches the right date file.
+
 ## Import checks in 1.0.2
 
 In 1.0.2, **Settings → View releases** opens the official downloads page. Install updates manually.
