@@ -4,9 +4,11 @@ Google Photos can export the original capture date in a separate JSON file. Take
 
 [Download a release](https://github.com/tejasbhor/TakeoutFixer/releases) · [Export guide](#exporting-your-google-photos-library) · [Contribute](CONTRIBUTING.md)
 
-**Before you start** · Keep your original export. Test a copy of a small album in a separate output folder and check the dates and file count before processing the full library. Use Settings → View releases to check for new installers. Updates are installed manually.
+**Before you start** · Keep your original export. Test a copy of a small album in a separate output folder and check the dates and file count before processing the full library.
 
 ## Import checks in 1.0.2
+
+In 1.0.2, **Settings → View releases** opens the official downloads page. Install updates manually.
 
 The source now reads every ZIP entry before processing. That adds time on large exports. Folder imports also need temporary space for a working copy. Choose a separate, empty destination outside the source library.
 
@@ -46,28 +48,24 @@ You are now ready to open TakeoutFixer and begin processing your export.
 
 ---
 
-## Features
+## What happens to your files?
 
-- **8-Stage High-Performance Pipeline**: Built in Rust for maximum speed and memory safety.
-- **Metadata Matching**: Automatically reconnects Google's detached JSON metadata with original images and videos.
-- **EXIF Restoration**: Injects original timestamps, GPS coordinates, and descriptions directly into file headers.
-- **Configurable Reorganization**: Supports Flat, Date-based (YYYY/MM), or Album-based folder structures.
-- **Scan & Preview Mode**: Analyze library health and metadata integrity without modifying files on disk.
-- **Integrity Validation**: Detects corrupt segments and missing archive parts prior to processing.
-- **Native UI**: Modern design featuring dark mode and OS-native backdrop effects (Mica/Vibrancy).
+1. Select all ZIP parts from the same export, or choose one extracted folder. Check the part count against your download list. Missing parts can leave gaps in your library.
+2. Run **Scan & Preview**. Look at the duplicate, undated and unmatched metadata counts before exporting.
+3. Choose a new, empty destination. Keep everything together, group by year and month, or preserve albums.
+4. Check the exported files in your gallery. Metadata support varies by file type. Some formats use a separate XMP file. Keep that file with the media.
 
----
+## Desktop downloads
 
-## Supported Platforms
+Choose the asset matching the computer you use. [View published installers](https://github.com/tejasbhor/TakeoutFixer/releases/latest).
 
-TakeoutFixer is natively compiled for:
+| System | Package |
+| --- | --- |
+| Windows x64 | Setup EXE or MSI |
+| macOS on Apple silicon | arm64 DMG |
+| Linux x86-64 | AppImage, DEB or RPM |
 
-- **Windows**: Full support for Mica effects and Windows Long Paths.
-- **macOS**: Native architecture support for Intel and Apple Silicon (Universal) with native vibrancy.
-- **Linux**: Distributed via AppImage and Debian packages.
-- **Android**: Adaptive mobile interface with high-performance Rust processing core.
-
----
+The release workflow targets desktop computers. There is no Android installer or universal Mac package in the current downloads.
 
 ## Installation & Setup
 
@@ -107,33 +105,18 @@ TakeoutFixer is natively compiled for:
 
 ---
 
-## Deployment & CI/CD
+## Tests and releases
 
-This repository utilizes **GitHub Actions** for automated multi-platform builds.
+Use Node.js 24 and the Rust toolchain with the Tauri prerequisites installed. From the repository root, run the checks with synthetic fixtures.
 
-To initiate a release:
-
-1. Update package.json, Cargo.toml, tauri.conf.json and both lockfiles.
-2. Push a new semantic version tag:
-```bash
-   git tag -a v1.0.0 -m "Release v1.0.0"
-   git push origin v1.0.0
+```sh
+npm ci
+node --test tests/validation.test.mjs
+npm run build
+cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --tests
 ```
-3. The automated pipeline will compile the binaries and generate a draft release.
 
----
-
-## Design System
-
-The application utilizes a custom design system built with:
-
-- **React 19**
-- **Tailwind CSS**
-- **Framer Motion** for interface transitions
-- **Lucide React** for iconography
-- **Mica/Acrylic** backdrop filters
-
----
+For a new release, update the version in `package.json`, `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json`, then refresh both lockfiles. Pushing a new version tag starting with `v` runs the tests and creates draft packages. Check the assets and test installation on each target system before publishing.
 
 ## License
 
