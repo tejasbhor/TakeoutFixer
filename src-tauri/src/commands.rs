@@ -13,7 +13,10 @@ lazy_static::lazy_static! {
 
 #[tauri::command]
 pub async fn validate_input(paths: Vec<String>) -> Result<ValidationResult, String> {
-    stage1_validator::validate_input(&paths).map_err(|e| e.to_string())
+    tokio::task::spawn_blocking(move || stage1_validator::validate_input(&paths))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

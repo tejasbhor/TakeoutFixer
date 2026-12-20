@@ -63,6 +63,7 @@ filetime = "0.2"
 
 # Walkdir for directory traversal
 walkdir = "2"
+tempfile = "3"
 
 # HTML stripping
 ammonia = "4"

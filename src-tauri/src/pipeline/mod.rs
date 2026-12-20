@@ -36,22 +36,22 @@ pub fn run_pipeline(
     }
     
     // Stage 2: Extract
-    let workspace = stage2_extractor::create_workspace()?;
+    let job = tempfile::Builder::new().prefix("takeoutfixer-").tempdir()?;
+    let workspace = job.path();
     emit_progress(&progress_tx, 2, "Archive Extraction", 0, 100, None);
     
     let paths_str: Vec<String> = val_result.archives.iter().map(|a| a.path.clone()).collect();
-    stage2_extractor::extract_archives(&paths_str, &workspace, |curr, total| {
+    stage2_extractor::extract_archives(&paths_str, workspace, |curr, total| {
         emit_progress(&progress_tx, 2, "Archive Extraction", curr, total, None);
     })?;
 
     if cancel_flag.load(Ordering::Relaxed) {
-        stage2_extractor::cleanup_workspace(&workspace);
         return Err(anyhow::anyhow!("Job cancelled by user"));
     }
 
     // Stage 3: Indexing
     emit_progress(&progress_tx, 3, "File Discovery & Indexing", 0, 1, None);
-    let index_res = stage3_indexer::index_files(&workspace);
+    let index_res = stage3_indexer::index_files(workspace);
     info!("Found {} images, {} videos, {} json", index_res.images.len(), index_res.videos.len(), index_res.json_sidecars.len());
 
     // Stage 4: Flattening
@@ -159,14 +159,10 @@ pub fn run_pipeline(
     summary.dry_run = config.dry_run;
     summary.run_date = chrono::Utc::now().to_rfc3339();
 
-    // Report
-    let log_path = output_dir.join("processing-report.log");
-    summary.log_path = log_path.to_string_lossy().to_string();
-    stage8_output::write_report(&log_path, &summary, &match_res.orphaned_sidecars)?;
-
-    // Cleanup
-    if !cancel_flag.load(Ordering::Relaxed) {
-        stage2_extractor::cleanup_workspace(&workspace);
+    if !config.dry_run {
+        let log_path = output_dir.join("processing-report.log");
+        summary.log_path = log_path.to_string_lossy().to_string();
+        stage8_output::write_report(&log_path, &summary, &match_res.orphaned_sidecars)?;
     }
 
     Ok(summary)

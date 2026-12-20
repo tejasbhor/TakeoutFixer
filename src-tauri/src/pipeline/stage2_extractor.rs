@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use std::io::{Read, Write};
-use tracing::{info, warn};
+use tracing::info;
 
 /// Extract all archives into a unified temporary workspace.
 pub fn extract_archives(
@@ -16,7 +16,22 @@ pub fn extract_archives(
     for archive_path in archive_paths {
         let path = PathBuf::from(archive_path);
         if path.is_dir() {
-            // Pre-extracted directory — just use it directly (copy not needed, workspace = input)
+            anyhow::ensure!(archive_paths.len() == 1, "Choose one folder or ZIP files");
+            // Snapshot the source so later stages only handle private working copies.
+            let source = path.canonicalize()?;
+            let workspace = workspace_dir.canonicalize()?;
+            anyhow::ensure!(!workspace.starts_with(&source), "Choose a folder outside the temporary workspace");
+            for item in walkdir::WalkDir::new(&source).follow_links(false) {
+                let item = item?;
+                if !item.file_type().is_file() { continue; }
+                let dest = workspace.join(item.path().strip_prefix(&source)?);
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let mut input = std::fs::File::open(item.path())?;
+                let mut out = std::fs::File::create_new(dest)?;
+                std::io::copy(&mut input, &mut out)?;
+            }
             return Ok(());
         }
         if let Ok(f) = std::fs::File::open(&path) {
@@ -38,47 +53,19 @@ pub fn extract_archives(
             .with_context(|| format!("Invalid ZIP: {}", path.display()))?;
 
         for i in 0..zip.len() {
-            let mut entry = match zip.by_index(i) {
-                Ok(e) => e,
-                Err(e) => {
-                    warn!("Skipping ZIP entry {}: {}", i, e);
-                    processed += 1;
-                    continue;
-                }
-            };
-
-            let entry_name = entry.name().to_string();
-
-            // Security: skip path traversal entries
-            if entry_name.contains("..") || entry_name.starts_with('/') || entry_name.starts_with('\\') {
-                warn!("Skipping path traversal entry: {}", entry_name);
-                processed += 1;
-                continue;
-            }
-
-            // Skip directory entries
-            if entry.is_dir() {
-                processed += 1;
-                continue;
-            }
-
-            let mut dest_path = workspace_dir.join(&entry_name);
-
-            // Handle cross-segment filename collisions
-            if dest_path.exists() {
-                let size_on_disk = dest_path.metadata().map(|m| m.len()).unwrap_or(0);
-                if size_on_disk == entry.size() {
-                    // Same file already extracted — skip (incremental resume)
-                    processed += 1;
-                    progress_cb(processed, total_entries);
-                    continue;
-                }
-                // Different content: save with segment suffix
-                if let Some(stem) = dest_path.file_stem() {
-                    let ext = dest_path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-                    let new_name = format!("{}_seg{}{}", stem.to_string_lossy(), seg_idx + 1, ext);
-                    dest_path = dest_path.with_file_name(new_name);
-                }
+            let mut entry = zip.by_index(i)?;
+            let relative = entry.enclosed_name().context("Invalid ZIP path")?;
+            if entry.is_dir() { continue; }
+            let original = workspace_dir.join(relative);
+            let mut dest_path = original.clone();
+            // Matching names and sizes do not prove identity. Let the content
+            // deduplication stage decide which media are really duplicates.
+            let mut collision = 0;
+            while dest_path.exists() {
+                collision += 1;
+                let stem = original.file_stem().context("Missing filename")?.to_string_lossy();
+                let ext = original.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+                dest_path = original.with_file_name(format!("{stem}_seg{}_{collision}{ext}", seg_idx + 1));
             }
 
             // Create parent directories
@@ -88,7 +75,7 @@ pub fn extract_archives(
             }
 
             // Stream-copy entry to destination
-            let mut out_file = std::fs::File::create(&dest_path)
+            let mut out_file = std::fs::File::create_new(&dest_path)
                 .with_context(|| format!("Cannot create: {}", dest_path.display()))?;
 
             let mut buf = vec![0u8; 65_536];
@@ -106,23 +93,4 @@ pub fn extract_archives(
     }
 
     Ok(())
-}
-
-/// Create a temporary workspace directory in the system temp folder.
-pub fn create_workspace() -> Result<PathBuf> {
-    let base = std::env::temp_dir().join("takeoutfixer_workspace");
-    std::fs::create_dir_all(&base)
-        .with_context(|| format!("Cannot create workspace: {}", base.display()))?;
-    Ok(base)
-}
-
-/// Clean up the temporary workspace after processing.
-pub fn cleanup_workspace(workspace: &Path) {
-    if let Err(e) = std::fs::remove_dir_all(workspace) {
-        warn!(
-            "Could not clean up workspace {}: {}. Please delete it manually.",
-            workspace.display(),
-            e
-        );
-    }
 }

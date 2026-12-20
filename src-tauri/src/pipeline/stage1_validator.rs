@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
-use xxhash_rust::xxh3::xxh3_64;
+use std::io::Read;
 use crate::types::{ArchiveInfo, ValidationResult, ValidationWarning, WarningKind};
 
 /// Validate input paths: detect segments, CRC-check archives, estimate disk usage.
@@ -29,7 +29,7 @@ pub fn validate_input(input_paths: &[String]) -> Result<ValidationResult> {
     // Auto-detect sibling segments if user provides Takeout-001.zip
     paths = expand_segments(paths)?;
 
-    // Deduplicate archives by first-1MB hash
+    anyhow::ensure!(!paths.is_empty(), "Select at least one archive or folder.");
     paths = deduplicate_archives(paths);
 
     let mut archives: Vec<ArchiveInfo> = Vec::new();
@@ -38,7 +38,7 @@ pub fn validate_input(input_paths: &[String]) -> Result<ValidationResult> {
     let mut has_errors = false;
 
     for (idx, path) in paths.iter().enumerate() {
-        println!("Validating path: {:?}", path);
+
         if !path.exists() {
             archives.push(ArchiveInfo {
                 path: path.to_string_lossy().to_string(),
@@ -65,6 +65,7 @@ pub fn validate_input(input_paths: &[String]) -> Result<ValidationResult> {
                 });
             }
             Err(e) => {
+                has_errors = true;
                 archives.push(ArchiveInfo {
                     path: path.to_string_lossy().to_string(),
                     size_bytes: size,
@@ -129,14 +130,11 @@ fn expand_segments(mut paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
                     n += 1;
                     let candidate_name = format!("{}{:03}{}", prefix, n, suffix);
                     let candidate = parent.join(&candidate_name);
-                    if candidate.exists() && !paths.contains(&candidate) && !extra.contains(&candidate) {
+                    if !candidate.is_file() { break; }
+                    if !paths.contains(&candidate) && !extra.contains(&candidate) {
                         extra.push(candidate);
-                    } else {
-                        break;
                     }
                 }
-                // Also check for missing segments
-                check_missing_segments(parent, &prefix, &suffix, &paths, &extra);
             }
         }
     }
@@ -148,63 +146,53 @@ fn expand_segments(mut paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
 
 /// Try to find a segment pattern like `prefix-NNN.zip` → returns (prefix, suffix)
 fn find_segment_pattern(name: &str) -> Option<(String, String)> {
-    // Find a 3-digit sequence near the end of the stem
-    let name_lower = name.to_lowercase();
-    if !name_lower.ends_with(".zip") {
+    let (stem, extension) = name.rsplit_once('.')?;
+    if !extension.eq_ignore_ascii_case("zip") {
         return None;
     }
-    let stem = &name[..name.len() - 4];
-
-    // Look for -NNN or _NNN pattern
-    for i in (0..stem.len().saturating_sub(2)).rev() {
-        let slice = &stem[i..];
-        if slice.len() >= 3 {
-            let digits = &slice[..3];
-            let before = &stem[..i];
-            if digits.chars().all(|c| c.is_ascii_digit())
-                && !before.is_empty()
-                && (before.ends_with('-') || before.ends_with('_'))
-            {
-                return Some((before.to_string(), ".zip".to_string()));
-            }
-        }
+    let end = stem.rfind(['-', '_'])? + 1;
+    let digits = &stem[end..];
+    if digits != "001" {
+        return None;
     }
-    None
+    Some((stem[..end].to_owned(), format!(".{extension}")))
 }
 
-fn check_missing_segments(
-    parent: &Path,
-    prefix: &str,
-    suffix: &str,
-    existing: &[PathBuf],
-    extra: &[PathBuf],
-) {
-    // Just a best-effort check — warnings handled at a higher level
-    let _ = (parent, prefix, suffix, existing, extra);
-}
-
-/// Deduplicate archives by hashing their first 1 MB.
+// A shared prefix is common when two exports start with the same album.
+// Only skip an input when all bytes match. I/O failures go to validation.
 fn deduplicate_archives(paths: Vec<PathBuf>) -> Vec<PathBuf> {
-    let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
-    let mut result = Vec::new();
+    let mut by_size = std::collections::HashMap::<u64, Vec<usize>>::new();
+    let mut result: Vec<PathBuf> = Vec::new();
     for path in paths {
-        match std::fs::File::open(&path) {
-            Ok(mut f) => {
-                use std::io::Read;
-                let mut buf = vec![0u8; 1_048_576];
-                let n = f.read(&mut buf).unwrap_or(0);
-                let h = xxh3_64(&buf[..n]);
-                if seen.insert(h) {
-                    result.push(path);
-                }
+        if let Ok(meta) = path.metadata() {
+            let candidates = by_size.entry(meta.len()).or_default();
+            if candidates.iter().any(|&i| {
+                result[i] == path || same_content(&result[i], &path, meta.len()).unwrap_or(false)
+            }) {
+                continue;
             }
-            Err(_) => {
-                println!("Failed to open {:?} for deduplication", path);
-                result.push(path);
-            }
+            candidates.push(result.len());
         }
+        result.push(path);
     }
     result
+}
+
+fn same_content(a: &Path, b: &Path, mut remaining: u64) -> std::io::Result<bool> {
+    let mut first = std::fs::File::open(a)?;
+    let mut second = std::fs::File::open(b)?;
+    let mut left = vec![0; 65536];
+    let mut right = vec![0; 65536];
+    while remaining > 0 {
+        let count = remaining.min(left.len() as u64) as usize;
+        first.read_exact(&mut left[..count])?;
+        second.read_exact(&mut right[..count])?;
+        if left[..count] != right[..count] {
+            return Ok(false);
+        }
+        remaining -= count as u64;
+    }
+    Ok(first.read(&mut left)? == 0 && second.read(&mut right)? == 0)
 }
 
 /// Verify a ZIP file's CRC integrity without fully extracting it.
@@ -214,11 +202,14 @@ fn verify_zip_crc(path: &Path) -> Result<()> {
     let mut zip = zip::ZipArchive::new(file)
         .with_context(|| format!("Not a valid ZIP: {}", path.display()))?;
 
-    for i in 0..zip.len().min(20) {
-        let entry = zip.by_index(i)
+    anyhow::ensure!(!zip.is_empty(), "Empty ZIP archive");
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i)
             .with_context(|| format!("Cannot read entry {} in {}", i, path.display()))?;
-        // Reading the entry triggers CRC verification in the zip crate
-        drop(entry);
+        // The ZIP reader checks the checksum only when the stream reaches EOF.
+        let read = std::io::copy(&mut entry, &mut std::io::sink())
+            .with_context(|| format!("Failed to read entry {i}"))?;
+        anyhow::ensure!(read == entry.size(), "Incomplete entry {i}");
     }
     Ok(())
 }

@@ -1,0 +1,31 @@
+name: Import checks
+on:
+  push:
+    branches: [main, 'maintenance/**']
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node --test tests/validation.test.mjs
+      - run: npm run build
+      - uses: actions/cache@v4
+        with:
+          path: src-tauri/target
+          key: windows-native-${{ hashFiles('src-tauri/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: windows-native-${{ hashFiles('src-tauri/Cargo.lock') }}-
+      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --test archive_inputs
