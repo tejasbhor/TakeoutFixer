@@ -1,3 +1,4 @@
+import { validationStep } from "./lib/validation";
 import { useState, useEffect } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { motion, AnimatePresence } from "framer-motion";
@@ -129,11 +130,12 @@ export default function App() {
       setValidationResult(res);
       setJobConfig(prev => ({ ...prev, inputPaths: paths }));
       
-      if (res.warnings.length > 0) {
-        setShowWarning(true);
-      } else if (res.hasErrors) {
+      const step = validationStep(res);
+      if (step.kind === "error") {
+        setErrorMsg(step.message);
         setAppState("error");
-        setErrorMsg("Validation failed. Check the selected files.");
+      } else if (step.kind === "warning") {
+        setShowWarning(true);
       } else {
         setAppState("configuring");
       }
@@ -145,7 +147,7 @@ export default function App() {
 
   const handleConfirmWarning = () => {
     setShowWarning(false);
-    if (!validationResult?.hasErrors) {
+    if (validationResult && validationStep(validationResult).kind === "warning") {
       setAppState("configuring");
     }
   };
@@ -620,9 +622,9 @@ export default function App() {
                 <div className="w-16 h-16 rounded-2xl bg-rose-500/10 flex items-center justify-center mb-6 text-rose-500">
                   <XCircle className="w-8 h-8 opacity-60" />
                 </div>
-                <h2 className="text-xl font-bold mb-3">System Exception</h2>
+                <h2 className="text-xl font-bold mb-3">Couldn’t complete this step</h2>
                 <div className="bg-rose-500/[0.03] border border-rose-500/10 px-6 py-3 rounded-lg mb-8 max-w-md">
-                  <p className="text-rose-400 font-mono text-xs">{errorMsg}</p>
+                  <p className="text-rose-400 font-mono text-xs break-words">{errorMsg}</p>
                 </div>
                 <button onClick={() => resetJob(workflow)} className="fluent-btn-secondary flex items-center gap-2 text-sm">
                   <span>Back to Start</span>
@@ -641,7 +643,6 @@ export default function App() {
         {showWarning && validationResult && (
           <WarningModal 
             warnings={validationResult.warnings} 
-            hasErrors={validationResult.hasErrors}
             onConfirm={handleConfirmWarning} 
             onCancel={handleCancelWarning}
           />

@@ -1,17 +1,16 @@
 import { motion } from "framer-motion";
-import { AlertCircle, ShieldAlert, ArrowRight } from "lucide-react";
+import { AlertCircle, ArrowRight } from "lucide-react";
 import { ValidationWarning } from "../types";
 import { cn } from "../lib/utils";
 import { APP_CONFIG } from "../config";
 
 interface WarningModalProps {
   warnings: ValidationWarning[];
-  hasErrors: boolean;
   onConfirm: () => void;
   onCancel: () => void;
 }
 
-export default function WarningModal({ warnings, hasErrors, onConfirm, onCancel }: WarningModalProps) {
+export default function WarningModal({ warnings, onConfirm, onCancel }: WarningModalProps) {
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-6 bg-black/40 backdrop-blur-md" role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <motion.div 
@@ -26,15 +25,15 @@ export default function WarningModal({ warnings, hasErrors, onConfirm, onCancel 
           <div className="flex items-center gap-5 mb-8">
             <div className={cn(
               "w-16 h-16 rounded-2xl flex items-center justify-center shadow-lg",
-              hasErrors ? "bg-rose-500 text-white shadow-rose-500/20" : "bg-amber-500 text-white shadow-amber-500/20"
+              "bg-amber-500 text-white shadow-amber-500/20"
             )}>
-              {hasErrors ? <ShieldAlert className="w-8 h-8" /> : <AlertCircle className="w-8 h-8" />}
+              <AlertCircle className="w-8 h-8" />
             </div>
             <div>
               <h2 id="modal-title" className="text-2xl font-bold tracking-tight" style={{ color: 'var(--text-primary)' }}>
-                {hasErrors ? "Critical Errors" : "Engine Warnings"}
+                Check before continuing
               </h2>
-              <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>Preliminary scan found potential issues.</p>
+              <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem' }}>Review these warnings before choosing an output folder.</p>
             </div>
           </div>
 
@@ -60,13 +59,11 @@ export default function WarningModal({ warnings, hasErrors, onConfirm, onCancel 
               onClick={onConfirm}
               className={cn(
                 "w-full py-4 rounded-2xl font-black text-lg transition-all flex items-center justify-center gap-3 active:scale-95",
-                hasErrors 
-                  ? "bg-zinc-800 text-zinc-400 border border-white/5 cursor-not-allowed opacity-50" 
-                  : "bg-gradient-to-r from-amber-500 to-amber-600 text-white shadow-xl shadow-amber-500/20 hover:shadow-amber-500/40"
+                "bg-gradient-to-r from-amber-500 to-amber-600 text-white shadow-xl shadow-amber-500/20 hover:shadow-amber-500/40"
               )}
             >
-              <span>{hasErrors ? "Errors Must Be Fixed" : "Acknowledge and Continue"}</span>
-              {!hasErrors && <ArrowRight className="w-5 h-5" />}
+              <span>Acknowledge and Continue</span>
+              <ArrowRight className="w-5 h-5" />
             </button>
 
             <button 
