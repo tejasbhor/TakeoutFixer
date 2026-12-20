@@ -1,12 +1,10 @@
 # TakeoutFixer
-![Tauri](https://img.shields.io/badge/Tauri-2.0-FFC131?logo=tauri&logoColor=white)
-![Rust](https://img.shields.io/badge/Rust-1.75+-000000?logo=rust&logoColor=white)
-![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
-![License](https://img.shields.io/badge/License-MIT-green)
 
-TakeoutFixer is a high-performance, cross-platform desktop application designed to repair and organize photo/video archives exported from Google Takeout. It intelligently matches JSON sidecars with their original media files, restores missing EXIF metadata, and reorganizes your library into a clean, searchable structure.
+Google Photos can export the original capture date in a separate JSON file. TakeoutFixer matches these files to your photos and videos so you can organize the library by the date each item was taken.
 
----
+[Download a release](https://github.com/tejasbhor/TakeoutFixer/releases) · [Export guide](#exporting-your-google-photos-library) · [Contribute](CONTRIBUTING.md)
+
+**Before you start** · Keep your original export. Test a copy of a small album in a separate output folder and check the dates and file count before processing the full library. The latest published build may differ from the source on this branch.
 
 ## Exporting Your Google Photos Library
 
@@ -79,7 +77,7 @@ TakeoutFixer is natively compiled for:
 **Prerequisites:**
 - [Node.js](https://nodejs.org/) (LTS)
 - [Rust](https://rustup.rs/) (Stable)
-- [Tauri Dependencies](https://tauri.app/v1/guides/getting-started/prerequisites)
+- [Tauri Dependencies](https://v2.tauri.app/start/prerequisites/)
 
 **Steps:**
 
@@ -90,7 +88,7 @@ TakeoutFixer is natively compiled for:
 ```
 2. Install dependencies:
 ```bash
-   npm install
+   npm ci
 ```
 3. Run in development mode:
 ```bash
