@@ -19,7 +19,7 @@ Clean, private, offline — zero uploads, zero accounts, zero subscriptions.
 
 </div>
 
-<a><img src="docs/demo.webp" alt="TakeoutFixer restoring original photo dates from Google Takeout"></a>
+<a name="demo"><img src="docs/demo.webp" alt="TakeoutFixer restoring original photo dates from Google Takeout"></a>
 
 <p align="center">
   <a href="https://tejasbhor.github.io/TakeoutFixer/"><img src="docs/watch.svg" width="284" alt="Watch demo with sound · 29 seconds"></a>
