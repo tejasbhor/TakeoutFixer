@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="284" height="44" viewBox="0 0 284 44">
+  <rect x=".5" y=".5" width="283" height="43" rx="22" fill="#155ac7" stroke="#548eef"/>
+  <path fill="white" d="M21 14v16l13-8z"/>
+  <g font-family="Arial, sans-serif" font-size="15" fill="white">
+    <text x="44" y="27" font-weight="bold">Watch demo with sound</text>
+    <path d="M224 13v18" stroke="#89b5f6"/>
+    <text x="236" y="27">0:29</text>
+  </g>
+</svg>
