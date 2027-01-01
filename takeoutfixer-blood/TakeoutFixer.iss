@@ -1,12 +1,12 @@
 [Setup]
 AppId={{8F6A2E14-9C3D-4B7A-A123-TAKEOUTFIXER01}
 AppName=TakeoutFixer
-AppVersion=1.1.0
+AppVersion=1.2.0
 AppPublisher=Tejas Bhor
 AppPublisherURL=https://github.com/tejasbhor/TakeoutFixer
 AppSupportURL=https://github.com/tejasbhor/TakeoutFixer/issues
 AppUpdatesURL=https://github.com/tejasbhor/TakeoutFixer/releases
-VersionInfoVersion=1.1.0.0
+VersionInfoVersion=1.2.0.0
 VersionInfoCompany=Tejas Bhor
 VersionInfoDescription=TakeoutFixer — Google Photos Takeout Repair
 VersionInfoCopyright=Copyright (c) 2026 Tejas Bhor
@@ -16,7 +16,7 @@ DefaultDirName={autopf}\TakeoutFixer
 DefaultGroupName=TakeoutFixer
 DisableProgramGroupPage=yes
 OutputDir=dist
-OutputBaseFilename=TakeoutFixer_Setup_v1.1.0
+OutputBaseFilename=TakeoutFixer_Setup_v1.2.0
 SetupIconFile=assets\TakeoutFixer_GPhotos.ico
 UninstallDisplayIcon={app}\TakeoutFixer.exe
 Compression=lzma2

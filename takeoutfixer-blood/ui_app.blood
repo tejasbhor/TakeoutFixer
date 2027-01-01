@@ -24,6 +24,7 @@ pub enum Msg {
     BrowseZip,
     BrowseFolder,
     BrowseOutput,
+    PickTick,
     PickMode { index: u64 },
     PickDefaultMode { index: u64 },
     PickDupAction { index: u64 },
@@ -121,11 +122,13 @@ pub struct AppState {
     pub history_filter: u64,
     pub history_expanded: i64,
     pub confirm_clear_history: bool,
+    pub pick_kind: u64,
+    pub pick_ticks: u64,
 }
 
 // ─── Single Source of Truth: App Identity & URLs ─────────────────────────────
 
-pub fn app_version() -> str { "1.1.0" }
+pub fn app_version() -> str { "1.2.0" }
 priv fn app_build_date() -> str { "2027-01-01" }
 priv fn url_github() -> str { "https://github.com/tejasbhor/TakeoutFixer" }
 priv fn url_guide() -> str { "https://github.com/tejasbhor/TakeoutFixer#readme" }
@@ -185,6 +188,8 @@ pub fn initial_state() -> AppState {
         history_filter: 0,
         history_expanded: -1,
         confirm_clear_history: false,
+        pick_kind: 0,
+        pick_ticks: 0,
     }
 }
 
@@ -660,40 +665,141 @@ priv fn open_url_safe(url: str) needs { std.sys.Process } {
     let _ = std.sys.Process.run(cmd) catch { _ => return }
 }
 
-priv fn pick_zip_files_windows() -> Vec<str> needs { std.sys.Process } {
-    let script = "Add-Type -AssemblyName System.Windows.Forms; $$d = New-Object System.Windows.Forms.OpenFileDialog; $$d.Title = 'Select Google Takeout ZIP Archive(s)'; $$d.Filter = 'ZIP Archives (*.zip)|*.zip|All Files (*.*)|*.*'; $$d.Multiselect = $$true; if ($$d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $$d.FileNames | ForEach-Object { Write-Output $$_ } }"
+priv const PICK_ZIPS: u64 = 1
+priv const PICK_SOURCE_FOLDER: u64 = 2
+priv const PICK_OUTPUT_FOLDER: u64 = 3
+
+// `$$h` is the app window, so the dialog opens on top of it and the app cannot start a second one.
+priv fn picker_owner_script() -> str {
+    "$$h = [IntPtr]::Zero; try { $$h = (Get-Process -Id (Get-CimInstance Win32_Process -Filter \"ProcessId=$$PID\").ParentProcessId).MainWindowHandle } catch {}; "
+}
+
+priv fn zip_picker_script() -> str {
+    let cs = "public class PickerOwner : System.Windows.Forms.IWin32Window { System.IntPtr h; public PickerOwner(System.IntPtr x) { h = x; } public System.IntPtr Handle { get { return h; } } }"
+    "${picker_owner_script()}Add-Type -AssemblyName System.Windows.Forms; Add-Type -ReferencedAssemblies System.Windows.Forms -TypeDefinition '${cs}'; $$d = New-Object System.Windows.Forms.OpenFileDialog; $$d.Title = 'Select Google Takeout ZIP Archive(s)'; $$d.Filter = 'ZIP Archives (*.zip)|*.zip|All Files (*.*)|*.*'; $$d.Multiselect = $$true; if ($$d.ShowDialog((New-Object PickerOwner($$h))) -eq [System.Windows.Forms.DialogResult]::OK) { $$d.FileNames }"
+}
+
+priv fn folder_picker_script(title: str) -> str {
+    let cs = "using System; using System.Runtime.InteropServices; public static class WinFolderPicker { [ComImport, Guid(\"DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7\")] class FileOpenDialogRCW {} [ComImport, Guid(\"42f85136-db7e-439c-85f1-e4075d135fc8\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IFileDialog { [PreserveSig] int Show(IntPtr parent); void SetFileTypes(); void SetFileTypeIndex(uint i); void GetFileTypeIndex(out uint i); void Advise(); void Unadvise(); void SetOptions(uint fos); void GetOptions(out uint fos); void SetDefaultFolder(IntPtr psi); void SetFolder(IntPtr psi); void GetFolder(out IntPtr psi); void GetCurrentSelection(out IntPtr psi); void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string name); void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string name); void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string title); void SetOkButtonLabel(); void SetFileNameLabel(); void GetResult(out IShellItem ppsi); } [ComImport, Guid(\"43826d1e-e718-42ee-bc55-a1e261c37bfe\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IShellItem { void BindToHandler(); void GetParent(); void GetDisplayName(uint sigdnName, [MarshalAs(UnmanagedType.LPWStr)] out string name); } public static string Pick(string title, IntPtr owner) { var d = (IFileDialog)new FileOpenDialogRCW(); d.SetOptions(0x20u | 0x40u); d.SetTitle(title); if (d.Show(owner) != 0) return \"\"; IShellItem item; d.GetResult(out item); string path; item.GetDisplayName(0x80058000u, out path); return path; } }"
+    "${picker_owner_script()}Add-Type -TypeDefinition '${ps_sq(cs)}'; $$p = [WinFolderPicker]::Pick('${ps_sq(title)}', $$h); if ($$p) { Write-Output $$p }"
+}
+
+/// Launch a dialog script without waiting. Its output lines go to `result_path` under a `DONE` header.
+priv fn spawn_picker(script: str, result_path: str) -> bool needs { std.sys.Process } {
+    let out = ps_sq(result_path)
     let cmd = std.sys.command("powershell.exe")
     cmd.args.push("-NoProfile")
     cmd.args.push("-Sta")
     cmd.args.push("-Command")
-    cmd.args.push(script)
-    let out = std.sys.Process.run(cmd) catch { _ => return [] }
+    cmd.args.push("try { [System.IO.File]::WriteAllText('${out}.pid', \"$$PID\") } catch {}; $$lines = @(); try { $$lines = @(& { ${script} }) } finally { [System.IO.File]::WriteAllLines('${out}.tmp', [string[]](@('DONE') + $$lines)); Move-Item -LiteralPath '${out}.tmp' -Destination '${out}' -Force; Remove-Item -LiteralPath '${out}.pid' -Force -ErrorAction SilentlyContinue }")
+    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: false }
+    try {
+        let child = std.sys.spawn_io(cmd, opts)?
+        match child.detach() {
+            .Ok(_) => true,
+            .Err { error: failed } => {
+                let std.sys.IoDetachError { child: stuck, error: _ } = move failed
+                stuck.abort()
+                false
+            }
+        }
+    } catch {
+        _ => false
+    }
+}
+
+priv fn pick_result_path(s: AppState) -> str {
+    std.path.join(s.app_data_dir, "picker.txt")
+}
+
+priv fn picker_pid_alive(pid_path: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let raw = try { std.sys.Fs.read_text(pid_path)? } catch { _ => "" }
+    let pid_str = raw.trim()
+    if pid_str.is_empty() { return true }
+    let pid = std.num.parse_u64(pid_str) catch { _ => return true }
+    let cmd = std.sys.command("powershell.exe")
+    cmd.args.push("-NoProfile")
+    cmd.args.push("-Command")
+    cmd.args.push("if (Get-Process -Id ${pid} -ErrorAction SilentlyContinue) { 'ALIVE' } else { 'DEAD' }")
+    let out = std.sys.Process.run(cmd) catch { _ => return true }
+    out.stdout.trim() != "DEAD"
+}
+
+priv fn start_pick(mut s: AppState, kind: u64, script: str, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
+    if s.pick_kind != 0 { return }
+    let path = pick_result_path(s)
+    s.open_error = ""
+    let cleared = try {
+        if !s.app_data_dir.is_empty() { std.sys.Fs.make_dir_all(s.app_data_dir.clone())? }
+        std.sys.Fs.write(path, std.bytes.of_str(""))?
+        true
+    } catch { _ => false }
+    if cleared && spawn_picker(script, path) {
+        s.pick_kind = kind
+        s.pick_ticks = 0
+        cmds.after(std.time.millis(100), Msg.PickTick)
+    } else {
+        s.open_error = "Couldn't open the file picker. Please try again."
+    }
+}
+
+priv fn poll_pick(mut s: AppState, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
+    if s.pick_kind == 0 { return }
+    let raw = try { std.sys.Fs.read_text(pick_result_path(s))? } catch { _ => "" }
+    let lines = raw.lines()
+    if lines.len() == 0 || lines[0].trim() != "DONE" {
+        s.pick_ticks += 1
+        // Every ~3s, verify an externally killed picker helper cannot leave the app stuck pending.
+        if s.pick_ticks >= 30 && s.pick_ticks % 30 == 0 {
+            if !picker_pid_alive("${pick_result_path(s)}.pid") {
+                s.pick_kind = 0
+                s.pick_ticks = 0
+                s.open_error = "The file picker was closed unexpectedly. Please try again."
+                return
+            }
+        }
+        cmds.after(std.time.millis(100), Msg.PickTick)
+        return
+    }
     let paths: Vec<str> = []
-    let lines = out.stdout.lines()
-    for i in 0..lines.len() {
+    for i in 1..lines.len() {
         let line = lines[i].trim()
-        if !line.is_empty() {
-            paths.push(win_path(line))
+        if !line.is_empty() { paths.push(win_path(line)) }
+    }
+    let kind = s.pick_kind
+    s.pick_kind = 0
+    s.pick_ticks = 0
+    if paths.len() > 0 { apply_pick(mut s, kind, paths) }
+}
+
+priv fn apply_pick(mut s: AppState, kind: u64, paths: Vec<str>) {
+    let first = paths[0].clone()
+    if kind == PICK_OUTPUT_FOLDER {
+        s.output_field.value = first
+        s.output_field.rev += 1
+        return
+    }
+    let is_zip = kind == PICK_ZIPS
+    s.selected_paths = paths.clone()
+    s.is_zip_source = is_zip
+    s.source_field.value = if is_zip { std.text.join(paths, "; ") } else { first.clone() }
+    s.source_field.rev += 1
+    if s.output_field.value.trim().is_empty() {
+        let parent = takeoutfixer_blood.classify.parent_dir(first)
+        if !parent.is_empty() {
+            s.output_field.value = win_path(std.path.join(parent, "TakeoutFixer_Output"))
+            s.output_field.rev += 1
+        } else if is_zip {
+            s.output_field.value = "TakeoutFixer_Output"
+            s.output_field.rev += 1
         }
     }
-    paths
+    s.screen = .Restore
+    s.step = .Review
 }
 
-priv fn pick_folder_windows(title: str) -> Option<str> needs { std.sys.Process } {
-    let cs = "using System; using System.Runtime.InteropServices; public static class WinFolderPicker { [ComImport, Guid(\"DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7\")] class FileOpenDialogRCW {} [ComImport, Guid(\"42f85136-db7e-439c-85f1-e4075d135fc8\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IFileDialog { [PreserveSig] int Show(IntPtr parent); void SetFileTypes(); void SetFileTypeIndex(uint i); void GetFileTypeIndex(out uint i); void Advise(); void Unadvise(); void SetOptions(uint fos); void GetOptions(out uint fos); void SetDefaultFolder(IntPtr psi); void SetFolder(IntPtr psi); void GetFolder(out IntPtr psi); void GetCurrentSelection(out IntPtr psi); void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string name); void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string name); void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string title); void SetOkButtonLabel(); void SetFileNameLabel(); void GetResult(out IShellItem ppsi); } [ComImport, Guid(\"43826d1e-e718-42ee-bc55-a1e261c37bfe\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IShellItem { void BindToHandler(); void GetParent(); void GetDisplayName(uint sigdnName, [MarshalAs(UnmanagedType.LPWStr)] out string name); } public static string Pick(string title) { var d = (IFileDialog)new FileOpenDialogRCW(); d.SetOptions(0x20u | 0x40u); d.SetTitle(title); if (d.Show(IntPtr.Zero) != 0) return \"\"; IShellItem item; d.GetResult(out item); string path; item.GetDisplayName(0x80058000u, out path); return path; } }"
-    let script = "Add-Type -TypeDefinition '${ps_sq(cs)}'; $$p = [WinFolderPicker]::Pick('${ps_sq(title)}'); if ($$p) { Write-Output $$p }"
-    let cmd = std.sys.command("powershell.exe")
-    cmd.args.push("-NoProfile")
-    cmd.args.push("-Sta")
-    cmd.args.push("-Command")
-    cmd.args.push(script)
-    let out = std.sys.Process.run(cmd) catch { _ => return .None }
-    let picked = out.stdout.trim()
-    if picked.is_empty() { return .None }
-    .Some(win_path(picked))
-}
-
-priv fn cleanup_workspace_safe(path: str) needs { std.sys.Process } {
+/// Delete a `*_tmp_workspace` folder, including paths longer than 260 characters.
+pub fn cleanup_workspace_safe(path: str) needs { std.sys.Process } {
     if !path.ends_with("_tmp_workspace") { return }
     let safe_p = ps_sq(path)
     let script = "$$p = '${safe_p}'; if ($$p -and $$p.EndsWith('_tmp_workspace')) { $$lp = if ($$p.StartsWith('\\\\?\\')) { $$p } else { '\\\\?\\' + $$p }; if ([System.IO.Directory]::Exists($$lp)) { [System.IO.Directory]::Delete($$lp, $$true) } }"
@@ -981,23 +1087,25 @@ priv fn draw_select_step(s: AppState, mut v: ui.View<Msg>) {
     let p_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(c_muted(d)) })
     let cta_st = primary_btn_st(mut v)
     let sec_st = secondary_btn_st(mut v, d)
+    let err_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(c_err_ink(d)) })
 
     let en = enter_st(mut v)
     v.col("sel_wrap", ui.Box { w: .Fill, gap: 16.0, style: en }) { mut v =>
         v.col("hero", ui.Box { w: .Fill, gap: 14.0, align: .Center, style: hero_st }) { mut v =>
             v.text("ht", "Restore your Google Photos library", h_st)
-            v.text("hp", "Pick your Google Takeout .zip files to restore original photo dates and organize clean copies.", p_st)
+            v.text("hp", "Pick your Google Takeout .zip files to restore dates, locations, captions, and people tags.", p_st)
             v.row("h_btns", ui.Box { gap: 10.0, align: .Center }) { mut v =>
                 v.button_styled("btn_zip", "Choose ZIP File(s)...", cta_st, Msg.BrowseZip)
                 v.button_styled("btn_dir", "Use Unzipped Folder", sec_st, Msg.BrowseFolder)
             }
+            if !s.open_error.is_empty() { v.text("sel_err", s.open_error, err_st) }
         }
         v.row("assurances", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
             let s1 = stagger_st(mut v, 5.0)
             let s2 = stagger_st(mut v, 10.0)
             let s3 = stagger_st(mut v, 15.0)
             v.col("as1", ui.Box { w: .Fill, style: s1 }) { mut v => draw_info_tile(mut v, "a1", "STEP 1", "Checks files aren't damaged", d) }
-            v.col("as2", ui.Box { w: .Fill, style: s2 }) { mut v => draw_info_tile(mut v, "a2", "STEP 2", "Restores original dates", d) }
+            v.col("as2", ui.Box { w: .Fill, style: s2 }) { mut v => draw_info_tile(mut v, "a2", "STEP 2", "Restores dates & details", d) }
             v.col("as3", ui.Box { w: .Fill, style: s3 }) { mut v => draw_info_tile(mut v, "a3", "STEP 3", "Removes duplicate copies", d) }
         }
     }
@@ -1037,6 +1145,7 @@ priv fn draw_review_step(s: AppState, mut v: ui.View<Msg>, theme: ui.tokens.Them
     let sec_st = secondary_btn_st(mut v, d)
     let ex_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_accent_ink(d)) })
     let hint_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_muted(d)) })
+    let err_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(c_err_ink(d)) })
     let src_kind = if s.is_zip_source { "Multi-part ZIPs are combined automatically" } else { "Unzipped Takeout folder" }
 
     let rev_pad = ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 8.0, specified: true }
@@ -1074,6 +1183,7 @@ priv fn draw_review_step(s: AppState, mut v: ui.View<Msg>, theme: ui.tokens.Them
                 v.button_styled("act_back", "Change Files", gst, Msg.ResetFlow)
             }
             v.text("rev_hint", "Preview First checks photo counts and duplicates without copying any files.", hint_st)
+            if !s.open_error.is_empty() { v.text("rev_err", s.open_error, err_st) }
         }
     }
 }
@@ -1578,7 +1688,7 @@ pub fn draw(s: AppState, mut v: ui.View<Msg>) {
         .Settings => "Appearance, default layout, cleanup, and update preferences.",
         .About => "Version info, updates, source code, support links, and legal notices.",
         .Restore => match s.step {
-            .Select => "Bring back original dates and organize your Google Photos export.",
+            .Select => "Bring back original dates, locations, captions, and people tags from Google Takeout.",
             .Review => "Confirm where your restored photos should go.",
             .Working => "Working on your export — live progress below.",
             .Done => "All done — review your summary below.",
@@ -1631,49 +1741,15 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
         Msg.SourceChanged { change } => { let _ = s.source_field.apply_change(change) }
         Msg.OutputChanged { change } => { let _ = s.output_field.apply_change(change) }
         Msg.BrowseZip => {
-            let zips = pick_zip_files_windows()
-            if zips.len() > 0 {
-                s.selected_paths = zips.clone()
-                s.is_zip_source = true
-                s.source_field.value = std.text.join(zips, "; ")
-                s.source_field.rev += 1
-                if s.output_field.value.trim().is_empty() {
-                    let parent = takeoutfixer_blood.classify.parent_dir(zips[0])
-                    let default_out = if parent.is_empty() {
-                        "TakeoutFixer_Output"
-                    } else {
-                        win_path(std.path.join(parent, "TakeoutFixer_Output"))
-                    }
-                    s.output_field.value = default_out
-                    s.output_field.rev += 1
-                }
-                s.screen = .Restore
-                s.step = .Review
-            }
+            start_pick(mut s, PICK_ZIPS, zip_picker_script(), mut cmds)
         }
         Msg.BrowseFolder => {
-            if pick_folder_windows("Select your unzipped Google Photos Takeout folder") is .Some(folder) {
-                s.selected_paths = [folder.clone()]
-                s.is_zip_source = false
-                s.source_field.value = folder.clone()
-                s.source_field.rev += 1
-                if s.output_field.value.trim().is_empty() {
-                    let parent = takeoutfixer_blood.classify.parent_dir(folder)
-                    if !parent.is_empty() {
-                        s.output_field.value = win_path(std.path.join(parent, "TakeoutFixer_Output"))
-                        s.output_field.rev += 1
-                    }
-                }
-                s.screen = .Restore
-                s.step = .Review
-            }
+            start_pick(mut s, PICK_SOURCE_FOLDER, folder_picker_script("Select your unzipped Google Photos Takeout folder"), mut cmds)
         }
         Msg.BrowseOutput => {
-            if pick_folder_windows("Choose a destination folder") is .Some(folder) {
-                s.output_field.value = folder
-                s.output_field.rev += 1
-            }
+            start_pick(mut s, PICK_OUTPUT_FOLDER, folder_picker_script("Choose a destination folder"), mut cmds)
         }
+        Msg.PickTick => { poll_pick(mut s, mut cmds) }
         Msg.PickMode { index } => { s.mode_index = index }
         Msg.PickDefaultMode { index } => {
             s.default_mode_index = index
@@ -1912,17 +1988,13 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
                         }
                         let ok_copy = try {
                             let data = std.sys.Fs.read(s.work_media[i].source_path)?
-                            std.sys.Fs.write(dest.clone(), data)?
+                            let _ = takeoutfixer_blood.pipeline.write_media_with_metadata(data, dest.clone(), s.work_media[i].resolved_metadata.clone(), s.write_xmp_sidecars)?
                             true
                         } catch {
                             _ => false
                         }
                         if ok_copy {
                             if s.work_media[i].resolved_metadata is .Some(m) {
-                                if s.write_xmp_sidecars {
-                                    let xmp = takeoutfixer_blood.output.render_xmp_sidecar(m.clone())
-                                    let _ = try { std.sys.Fs.write("${dest}.xmp", std.bytes.of_str(xmp))? } catch { _ => {} }
-                                }
                                 if m.timestamp_unix is .Some(ts) {
                                     s.work_ts_buf.push("${dest}\t${ts}\n")
                                 }
@@ -1940,7 +2012,7 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
                     } else {
                         s.work_stage = 5
                         s.work_pct = 94
-                        s.work_label = "Setting original photo dates..."
+                        s.work_label = "Finishing dates, locations & captions..."
                         cmds.after(std.time.millis(20), Msg.RunTick { stage: 5 })
                     }
                 }
@@ -2048,6 +2120,8 @@ pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sy
             save_history(s)
         }
         Msg.ResetFlow => {
+            s.pick_kind = 0
+            s.pick_ticks = 0
             s.screen = .Restore
             s.step = .Select
             s.selected_paths = []
@@ -2168,5 +2242,56 @@ test "v1.1 restore flow resets cleanly and switches themes" {
         assert s.mode_index == 1
         on(mut s, Msg.ResetFlow, mut cmds)
         assert s.step == .Select
+    }
+}
+
+test "picker result is applied once the dialog reports DONE" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let s = initial_state()
+        let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+        s.pick_kind = PICK_ZIPS
+        std.sys.Fs.write("picker.txt", std.bytes.of_str(""))?
+        on(mut s, Msg.PickTick, mut cmds)
+        assert s.pick_kind == PICK_ZIPS
+        assert s.step == .Select
+
+        std.sys.Fs.write("picker.txt", std.bytes.of_str("DONE\r\nE:\\t\\takeout-001.zip\r\n"))?
+        on(mut s, Msg.PickTick, mut cmds)
+        assert s.pick_kind == 0
+        assert s.step == .Review
+        assert s.selected_paths.len() == 1
+        assert s.output_field.value == "E:\\t\\TakeoutFixer_Output"
+
+        // Cancelled dialog changes nothing.
+        s.pick_kind = PICK_OUTPUT_FOLDER
+        std.sys.Fs.write("picker.txt", std.bytes.of_str("DONE\r\n"))?
+        on(mut s, Msg.PickTick, mut cmds)
+        assert s.pick_kind == 0
+        assert s.output_field.value == "E:\\t\\TakeoutFixer_Output"
+
+        // A failed launch leaves the app usable.
+        on(mut s, Msg.BrowseZip, mut cmds)
+        assert s.pick_kind == 0
+        assert !s.open_error.is_empty()
+    }
+}
+
+test "spawn_picker returns at once and writes the chosen paths later" {
+    provide { std.sys.Host } {
+        let dir = std.path.resolve("picker_test_tmp_workspace")?
+        std.sys.Fs.make_dir_all(dir.clone())?
+        defer cleanup_workspace_safe(dir.clone())
+        let path = std.path.join(dir, "picker_test.txt")
+        std.sys.Fs.write(path, std.bytes.of_str(""))?
+        assert spawn_picker("Start-Sleep -Milliseconds 1500; Write-Output 'E:\\a.zip'", path)
+        assert std.sys.Fs.read_text(path)? == ""
+        let wait = std.sys.command("powershell.exe")
+        wait.args.push("-NoProfile")
+        wait.args.push("-Command")
+        wait.args.push("Start-Sleep -Seconds 8")
+        let _ = std.sys.Process.run(wait)?
+        let lines = std.sys.Fs.read_text(path)?.lines()
+        assert lines.len() == 2
+        assert lines[1].trim() == "E:\\a.zip"
     }
 }
