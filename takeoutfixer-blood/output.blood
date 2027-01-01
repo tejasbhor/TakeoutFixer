@@ -31,7 +31,7 @@ pub fn sanitize_segment(name: str) -> str {
 
 /// Convert Unix epoch seconds to (year, month, day) using Howard Hinnant's civil calendar algorithm.
 pub fn unix_to_ymd(ts: i64) -> (i64, u64, u64) {
-    let days = ts / 86400
+    let days = if ts >= 0 || ts % 86400 == 0 { ts / 86400 } else { ts / 86400 - 1 }
     let z = days + 719468
     let era = (if z >= 0 { z } else { z - 146096 }) / 146097
     let doe = (z - era * 146097).to_u64()
@@ -131,6 +131,23 @@ priv fn pad2(n: i64) -> str {
     "${n}"
 }
 
+/// XMP's "degrees,decimal-minutes + hemisphere" form, e.g. "19,4.560000N".
+priv fn xmp_coordinate(value: f64, positive: str, negative: str) -> str {
+    let abs = if value < 0.0 { 0.0 - value } else { value }
+    let total = (abs * 60000000.0 + 0.5).to_u64()
+    let frac = "${total % 1000000}"
+    while frac.len() < 6 {
+        frac = "0${frac}"
+    }
+    let hemisphere = if value < 0.0 { negative } else { positive }
+    "${total / 60000000},${(total % 60000000) / 1000000}.${frac}${hemisphere}"
+}
+
+test "xmp_coordinate writes hemisphere and padded minutes" {
+    assert xmp_coordinate(19.076, "N", "S") == "19,4.560000N"
+    assert xmp_coordinate(-72.5, "E", "W") == "72,30.000000W"
+}
+
 /// Format an XMP sidecar XML document from resolved metadata.
 pub fn render_xmp_sidecar(meta: takeoutfixer_blood.types.ResolvedMetadata) -> str {
     let buf = ""
@@ -142,19 +159,39 @@ pub fn render_xmp_sidecar(meta: takeoutfixer_blood.types.ResolvedMetadata) -> st
     buf.push("    xmlns:exif='http://ns.adobe.com/exif/1.0/'>\n")
     if meta.timestamp_unix is .Some(ts) {
         let (y, m, d) = unix_to_ymd(ts)
-        let rem = ts % 86400
+        let raw_rem = ts % 86400
+        let rem = if raw_rem < 0 { raw_rem + 86400 } else { raw_rem }
         let hh = rem / 3600
         let mm = (rem % 3600) / 60
         let ss = rem % 60
         buf.push("   <xmp:CreateDate>${y}-${pad2(m.to_i64())}-${pad2(d.to_i64())}T${pad2(hh)}:${pad2(mm)}:${pad2(ss)}Z</xmp:CreateDate>\n")
     }
+    if meta.latitude is .Some(lat) {
+        if meta.longitude is .Some(lon) {
+            buf.push("   <exif:GPSLatitude>${xmp_coordinate(lat, "N", "S")}</exif:GPSLatitude>\n")
+            buf.push("   <exif:GPSLongitude>${xmp_coordinate(lon, "E", "W")}</exif:GPSLongitude>\n")
+            if meta.altitude is .Some(alt) {
+                let alt_ref: u64 = if alt < 0.0 { 1 } else { 0 }
+                let abs_alt = if alt < 0.0 { 0.0 - alt } else { alt }
+                let cm = (abs_alt * 100.0 + 0.5).to_u64()
+                buf.push("   <exif:GPSAltitudeRef>${alt_ref}</exif:GPSAltitudeRef>\n")
+                buf.push("   <exif:GPSAltitude>${cm}/100</exif:GPSAltitude>\n")
+            }
+        }
+    }
+    if meta.favorited {
+        buf.push("   <xmp:Rating>5</xmp:Rating>\n")
+    }
     if meta.description is .Some(desc) {
         buf.push("   <dc:description><rdf:Alt><rdf:li xml:lang='x-default'>${xml_escape(desc)}</rdf:li></rdf:Alt></dc:description>\n")
     }
-    if meta.people.len() > 0 {
+    if meta.people.len() > 0 || meta.archived {
         buf.push("   <dc:subject><rdf:Bag>\n")
         for i in 0..meta.people.len() {
             buf.push("    <rdf:li>${xml_escape(meta.people[i].clone())}</rdf:li>\n")
+        }
+        if meta.archived {
+            buf.push("    <rdf:li>Archived</rdf:li>\n")
         }
         buf.push("   </rdf:Bag></dc:subject>\n")
     }
@@ -214,6 +251,8 @@ test "render_xmp_sidecar emits strict zero-padded ISO-8601 CreateDate" {
         description: .None,
         title: .None,
         people: [],
+        favorited: false,
+        archived: false,
     }
     let xml = render_xmp_sidecar(meta)
     assert xml.contains("<xmp:CreateDate>2014-08-02T04:00:54Z</xmp:CreateDate>")

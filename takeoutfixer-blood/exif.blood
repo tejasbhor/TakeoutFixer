@@ -1,0 +1,442 @@
+namespace takeoutfixer_blood.exif
+
+// Writes Google's sidecar metadata into a JPEG's EXIF without re-encoding the picture.
+// The existing TIFF block is kept byte for byte and new directories are appended after it,
+// so camera data (maker notes, thumbnail) keeps its offsets.
+
+@derive(Copy, Eq)
+struct Entry {
+    tag: u16,
+    kind: u16,
+    count: u32,
+    value: u32,
+}
+
+const IMAGE_DESCRIPTION: u16 = 0x010E
+const RATING: u16 = 0x4746
+const RATING_PERCENT: u16 = 0x4749
+const EXIF_POINTER: u16 = 0x8769
+const GPS_POINTER: u16 = 0x8825
+const XP_COMMENT: u16 = 0x9C9C
+const XP_KEYWORDS: u16 = 0x9C9E
+const DATE_ORIGINAL: u16 = 0x9003
+const OFFSET_ORIGINAL: u16 = 0x9011
+
+const BYTE: u16 = 1
+const ASCII: u16 = 2
+const SHORT: u16 = 3
+const LONG: u16 = 4
+const RATIONAL: u16 = 5
+
+priv fn u16_at(d: [u8], at: u64, le: bool) -> u16 {
+    let a = d[at].to_u16()
+    let b = d[at + 1].to_u16()
+    if le { a | (b << 8) } else { (a << 8) | b }
+}
+
+priv fn u32_at(d: [u8], at: u64, le: bool) -> u32 {
+    let a = u16_at(d, at, le).to_u32()
+    let b = u16_at(d, at + 2, le).to_u32()
+    if le { a | (b << 16) } else { (a << 16) | b }
+}
+
+priv fn push16(mut out: Vec<u8>, x: u16, le: bool) {
+    if le { out.push_u16_le(x) } else { out.push_u16_be(x) }
+}
+
+priv fn push32(mut out: Vec<u8>, x: u32, le: bool) {
+    if le { out.push_u32_le(x) } else { out.push_u32_be(x) }
+}
+
+/// Read one directory into `entries`; returns false when it does not fit inside the block.
+priv fn read_ifd(tiff: [u8], off: u64, le: bool, mut entries: Vec<Entry>) -> bool {
+    if off < 8 || off + 2 > tiff.len() {
+        return false
+    }
+    let n = u16_at(tiff, off, le).to_u64()
+    if off + 2 + n * 12 + 4 > tiff.len() {
+        return false
+    }
+    for i in 0..n {
+        let at = off + 2 + i * 12
+        entries.push(Entry {
+            tag: u16_at(tiff, at, le),
+            kind: u16_at(tiff, at + 2, le),
+            count: u32_at(tiff, at + 4, le),
+            value: u32_at(tiff, at + 8, le),
+        })
+    }
+    true
+}
+
+priv fn find(entries: Vec<Entry>, tag: u16) -> Option<Entry> {
+    for i in 0..entries.len() {
+        if entries[i].tag == tag {
+            return .Some(entries[i])
+        }
+    }
+    .None
+}
+
+priv fn upsert(mut entries: Vec<Entry>, e: Entry) {
+    for i in 0..entries.len() {
+        if entries[i].tag == e.tag {
+            entries[i] = e
+            return
+        }
+    }
+    entries.push(e)
+}
+
+/// A new entry: up to four bytes live in the entry itself, longer data is appended to the block.
+priv fn add(mut entries: Vec<Entry>, mut tiff: Vec<u8>, le: bool, tag: u16, kind: u16, count: u32, data: [u8]) {
+    let value: u32 = 0
+    if data.len() <= 4 {
+        let padded: Vec<u8> = Vec.new<u8>()
+        padded.push_bytes(data)
+        while padded.len() < 4 {
+            padded.push(0)
+        }
+        value = u32_at(padded, 0, le)
+    } else {
+        if tiff.len() % 2 == 1 {
+            tiff.push(0)
+        }
+        value = tiff.len().to_u32()
+        tiff.push_bytes(data)
+    }
+    upsert(mut entries, Entry { tag: tag, kind: kind, count: count, value: value })
+}
+
+/// Append a directory, tags in ascending order as TIFF requires; returns its offset.
+priv fn write_ifd(mut tiff: Vec<u8>, le: bool, entries: Vec<Entry>, next: u32) -> u32 {
+    if tiff.len() % 2 == 1 {
+        tiff.push(0)
+    }
+    let off = tiff.len().to_u32()
+    push16(mut tiff, entries.len().to_u16(), le)
+    let floor: u32 = 0
+    for _n in 0..entries.len() {
+        let best: u64 = 0
+        let best_tag: u32 = 0x10000
+        for i in 0..entries.len() {
+            let t = entries[i].tag.to_u32()
+            if t >= floor && t < best_tag {
+                best = i
+                best_tag = t
+            }
+        }
+        let e = entries[best]
+        push16(mut tiff, e.tag, le)
+        push16(mut tiff, e.kind, le)
+        push32(mut tiff, e.count, le)
+        push32(mut tiff, e.value, le)
+        floor = best_tag + 1
+    }
+    push32(mut tiff, next, le)
+    off
+}
+
+priv fn pad2(n: u64) -> str {
+    if n < 10 { "0${n}" } else { "${n}" }
+}
+
+/// "YYYY:MM:DD HH:MM:SS" in UTC.
+priv fn exif_date(ts: i64) -> str {
+    let (y, m, d) = takeoutfixer_blood.output.unix_to_ymd(ts)
+    let raw_rem = ts % 86400
+    let rem = (if raw_rem < 0 { raw_rem + 86400 } else { raw_rem }).to_u64()
+    "${y}:${pad2(m)}:${pad2(d)} ${pad2(rem / 3600)}:${pad2((rem % 3600) / 60)}:${pad2(rem % 60)}"
+}
+
+priv fn push_ratio(mut out: Vec<u8>, num: u32, den: u32, le: bool) {
+    push32(mut out, num, le)
+    push32(mut out, den, le)
+}
+
+/// Degrees, minutes, seconds (to a thousandth) as three EXIF rationals.
+priv fn dms(value: f64, le: bool) -> Vec<u8> {
+    let abs = if value < 0.0 { 0.0 - value } else { value }
+    let total = (abs * 3600000.0 + 0.5).to_u64()
+    let out: Vec<u8> = Vec.new<u8>()
+    push_ratio(mut out, (total / 3600000).to_u32(), 1, le)
+    push_ratio(mut out, ((total % 3600000) / 60000).to_u32(), 1, le)
+    push_ratio(mut out, (total % 60000).to_u32(), 1000, le)
+    out
+}
+
+priv fn add_text(mut entries: Vec<Entry>, mut tiff: Vec<u8>, le: bool, tag: u16, text: str) {
+    let data: Vec<u8> = Vec.new<u8>()
+    data.push_bytes(std.bytes.of_str(text))
+    data.push(0)
+    add(mut entries, mut tiff, le, tag, ASCII, data.len().to_u32(), data)
+}
+
+priv fn add_utf16(mut entries: Vec<Entry>, mut tiff: Vec<u8>, le: bool, tag: u16, text: str) {
+    let units = std.utf16.utf8_to_utf16(text)
+    let data: Vec<u8> = Vec.new<u8>()
+    for i in 0..units.len() {
+        data.push_u16_le(units[i])
+    }
+    data.push_u16_le(0)
+    add(mut entries, mut tiff, le, tag, BYTE, data.len().to_u32(), data)
+}
+
+priv fn add_short(mut entries: Vec<Entry>, mut tiff: Vec<u8>, le: bool, tag: u16, v: u16) {
+    let data: Vec<u8> = Vec.new<u8>()
+    push16(mut data, v, le)
+    add(mut entries, mut tiff, le, tag, SHORT, 1, data)
+}
+
+/// Rebuild the directories of `tiff` with the sidecar's values; false when the block is malformed.
+priv fn merge(mut tiff: Vec<u8>, le: bool, meta: takeoutfixer_blood.types.ResolvedMetadata) -> bool {
+    let root: Vec<Entry> = Vec.new<Entry>()
+    let ifd0 = u32_at(tiff, 4, le).to_u64()
+    if !read_ifd(tiff, ifd0, le, mut root) {
+        return false
+    }
+    let next = u32_at(tiff, ifd0 + 2 + root.len() * 12, le)
+
+    if meta.description is .Some(text) {
+        add_text(mut root, mut tiff, le, IMAGE_DESCRIPTION, text)
+        add_utf16(mut root, mut tiff, le, XP_COMMENT, text)
+    }
+    if meta.favorited {
+        add_short(mut root, mut tiff, le, RATING, 5)
+        add_short(mut root, mut tiff, le, RATING_PERCENT, 99)
+    }
+    if meta.people.len() > 0 {
+        let joined = ""
+        for i in 0..meta.people.len() {
+            if i > 0 {
+                joined.push(";")
+            }
+            joined.push(meta.people[i])
+        }
+        add_utf16(mut root, mut tiff, le, XP_KEYWORDS, joined)
+    }
+
+    // the camera's own capture time is local time, so Google's UTC value only fills a gap
+    if meta.timestamp_unix is .Some(ts) {
+        let sub: Vec<Entry> = Vec.new<Entry>()
+        if find(root, EXIF_POINTER) is .Some(p) {
+            if !read_ifd(tiff, p.value.to_u64(), le, mut sub) {
+                return false
+            }
+        }
+        if find(sub, DATE_ORIGINAL) is .None {
+            add_text(mut sub, mut tiff, le, DATE_ORIGINAL, exif_date(ts))
+            add_text(mut sub, mut tiff, le, OFFSET_ORIGINAL, "+00:00")
+            let off = write_ifd(mut tiff, le, sub, 0)
+            upsert(mut root, Entry { tag: EXIF_POINTER, kind: LONG, count: 1, value: off })
+        }
+    }
+
+    if meta.latitude is .Some(lat) {
+        if meta.longitude is .Some(lon) {
+            let gps: Vec<Entry> = Vec.new<Entry>()
+            if find(root, GPS_POINTER) is .Some(p) {
+                if !read_ifd(tiff, p.value.to_u64(), le, mut gps) {
+                    return false
+                }
+            }
+            let version: Vec<u8> = [2, 3, 0, 0]
+            add(mut gps, mut tiff, le, 0, BYTE, 4, version)
+            add_text(mut gps, mut tiff, le, 1, if lat < 0.0 { "S" } else { "N" })
+            let lat_data = dms(lat, le)
+            add(mut gps, mut tiff, le, 2, RATIONAL, 3, lat_data)
+            add_text(mut gps, mut tiff, le, 3, if lon < 0.0 { "W" } else { "E" })
+            let lon_data = dms(lon, le)
+            add(mut gps, mut tiff, le, 4, RATIONAL, 3, lon_data)
+            if meta.altitude is .Some(alt) {
+                let below: Vec<u8> = Vec.new<u8>()
+                below.push(if alt < 0.0 { 1 } else { 0 })
+                add(mut gps, mut tiff, le, 5, BYTE, 1, below)
+                let height: Vec<u8> = Vec.new<u8>()
+                let metres = if alt < 0.0 { 0.0 - alt } else { alt }
+                push_ratio(mut height, (metres * 100.0 + 0.5).to_u32(), 100, le)
+                add(mut gps, mut tiff, le, 6, RATIONAL, 1, height)
+            }
+            let off = write_ifd(mut tiff, le, gps, 0)
+            upsert(mut root, Entry { tag: GPS_POINTER, kind: LONG, count: 1, value: off })
+        }
+    }
+
+    let off = write_ifd(mut tiff, le, root, next)
+    if le { tiff.put_u32_le(4, off) } else { tiff.put_u32_be(4, off) }
+    true
+}
+
+priv fn is_exif_payload(d: [u8], at: u64, end: u64) -> bool {
+    at + 14 <= end && d[at] == 69 && d[at + 1] == 120 && d[at + 2] == 105 && d[at + 3] == 102 && d[at + 4] == 0 && d[at + 5] == 0
+}
+
+/// Write `meta` into the JPEG `data`, appending the new file to `out`.
+/// Returns false, leaving `out` empty, for anything that is not a well-formed JPEG or would overflow EXIF.
+pub fn embed_jpeg(data: [u8], meta: takeoutfixer_blood.types.ResolvedMetadata, mut out: Vec<u8>) -> bool {
+    let n = data.len()
+    if n < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+        return false
+    }
+    let start: u64 = 2
+    let end: u64 = 2
+    let found = false
+    let pos: u64 = 2
+    while pos + 4 <= n && data[pos] == 0xFF {
+        let marker = data[pos + 1]
+        if marker == 0xFF {
+            pos += 1
+        } else if marker == 0xDA {
+            break
+        } else {
+            let size = u16_at(data, pos + 2, false).to_u64()
+            if size < 2 || pos + 2 + size > n {
+                return false
+            }
+            if marker == 0xE1 && !found && is_exif_payload(data, pos + 4, pos + 2 + size) {
+                start = pos
+                end = pos + 2 + size
+                found = true
+            }
+            // with no EXIF yet, the new segment goes after the JFIF header
+            if marker == 0xE0 && pos == 2 && !found {
+                start = pos + 2 + size
+                end = start
+            }
+            pos += 2 + size
+        }
+    }
+
+    let tiff: Vec<u8> = Vec.new<u8>()
+    if found {
+        tiff.push_bytes(data[(start + 10)..end])
+    } else {
+        let empty: Vec<u8> = [73, 73, 42, 0, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        tiff.push_bytes(empty)
+    }
+    if tiff.len() < 8 {
+        return false
+    }
+    let le = tiff[0] == 73
+    if !le && tiff[0] != 77 {
+        return false
+    }
+    if !merge(mut tiff, le, meta) || tiff.len() + 8 > 65535 {
+        return false
+    }
+
+    out.push_bytes(data[0..start])
+    out.push(0xFF)
+    out.push(0xE1)
+    out.push_u16_be((tiff.len() + 8).to_u16())
+    out.push_bytes(std.bytes.of_str("Exif"))
+    out.push(0)
+    out.push(0)
+    out.push_bytes(tiff)
+    out.push_bytes(data[end..n])
+    true
+}
+
+// ---------- tests ----------
+
+priv fn sample_meta() -> takeoutfixer_blood.types.ResolvedMetadata {
+    let meta = takeoutfixer_blood.types.empty_metadata()
+    meta.timestamp_unix = .Some(1700000000)
+    meta.latitude = .Some(19.076)
+    meta.longitude = .Some(-72.5)
+    meta.altitude = .Some(14.25)
+    meta.description = .Some("Sunset at the beach")
+    meta.people = ["Asha", "Ravi"]
+    meta.favorited = true
+    meta
+}
+
+/// Tags of the root, Exif and GPS directories of the JPEG's EXIF block.
+priv fn read_back(jpeg: [u8], mut root: Vec<Entry>, mut sub: Vec<Entry>, mut gps: Vec<Entry>) -> bool {
+    let size = u16_at(jpeg, 4, false).to_u64()
+    let tiff = jpeg[12..(4 + size)]
+    let le = tiff[0] == 73
+    if !read_ifd(tiff, u32_at(tiff, 4, le).to_u64(), le, mut root) {
+        return false
+    }
+    if find(root, EXIF_POINTER) is .Some(p) {
+        if !read_ifd(tiff, p.value.to_u64(), le, mut sub) {
+            return false
+        }
+    }
+    if find(root, GPS_POINTER) is .Some(p) {
+        if !read_ifd(tiff, p.value.to_u64(), le, mut gps) {
+            return false
+        }
+    }
+    true
+}
+
+test "embed_jpeg adds EXIF to a bare JPEG and leaves the picture bytes alone" {
+    let picture: Vec<u8> = [0xFF, 0xD8, 0xFF, 0xDA, 0, 2, 11, 22, 33, 0xFF, 0xD9]
+    let out: Vec<u8> = Vec.new<u8>()
+    assert embed_jpeg(picture, sample_meta(), mut out)
+    let root: Vec<Entry> = Vec.new<Entry>()
+    let sub: Vec<Entry> = Vec.new<Entry>()
+    let gps: Vec<Entry> = Vec.new<Entry>()
+    assert read_back(out, mut root, mut sub, mut gps)
+    assert find(root, IMAGE_DESCRIPTION) is .Some(_)
+    assert find(root, XP_COMMENT) is .Some(_)
+    assert find(root, XP_KEYWORDS) is .Some(_)
+    assert find(root, RATING) is .Some(_)
+    assert find(root, RATING_PERCENT) is .Some(_)
+    assert find(sub, DATE_ORIGINAL) is .Some(_)
+    assert gps.len() == 7
+    let tail = out[(out.len() - 9)..out.len()]
+    for i in 0..9 {
+        assert tail[i] == picture[i + 2]
+    }
+}
+
+test "embed_jpeg keeps existing big-endian tags and the camera's capture time" {
+    // EXIF holding Model="X" in IFD0 and an Exif IFD that already has DateTimeOriginal
+    let camera: Vec<u8> = [
+        0xFF, 0xD8, 0xFF, 0xE1, 0, 58, 69, 120, 105, 102, 0, 0,
+        77, 77, 0, 42, 0, 0, 0, 8,
+        0, 2, 1, 16, 0, 2, 0, 0, 0, 2, 88, 0, 0, 0, 135, 105, 0, 4, 0, 0, 0, 1, 0, 0, 0, 38, 0, 0, 0, 0,
+        0, 1, 144, 3, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+        0xFF, 0xD9,
+    ]
+    let out: Vec<u8> = Vec.new<u8>()
+    assert embed_jpeg(camera, sample_meta(), mut out)
+    let root: Vec<Entry> = Vec.new<Entry>()
+    let sub: Vec<Entry> = Vec.new<Entry>()
+    let gps: Vec<Entry> = Vec.new<Entry>()
+    assert read_back(out, mut root, mut sub, mut gps)
+    assert find(root, 0x0110) is .Some(_)
+    assert sub.len() == 1
+    assert gps.len() == 7
+}
+
+test "embed_jpeg refuses what is not a JPEG" {
+    let out: Vec<u8> = Vec.new<u8>()
+    assert !embed_jpeg(std.bytes.of_str("not a photo"), sample_meta(), mut out)
+    assert out.is_empty()
+}
+
+test "dms splits degrees without float drift" {
+    let d = dms(19.076, true)
+    assert u32_at(d, 0, true) == 19
+    assert u32_at(d, 8, true) == 4
+    assert u32_at(d, 16, true) == 33600
+}
+
+test "exif_date formats UTC including pre-1970 timestamps" {
+    assert exif_date(1700000000) == "2023:11:14 22:13:20"
+    assert exif_date(-86401) == "1969:12:30 23:59:59"
+}
+
+test "embed_jpeg rejects malformed EXIF APP1 header safely" {
+    let bad: Vec<u8> = [
+        0xFF, 0xD8, 0xFF, 0xE1, 0, 16, 69, 120, 105, 102, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0xFF, 0xD9,
+    ]
+    let out: Vec<u8> = Vec.new<u8>()
+    assert !embed_jpeg(bad, sample_meta(), mut out)
+    assert out.is_empty()
+}

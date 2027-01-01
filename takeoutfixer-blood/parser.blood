@@ -115,6 +115,12 @@ priv fn json_field_f64(cursor: std.json.Cursor, key: str) -> Option<f64> {
     .Some(v)
 }
 
+/// Extract a JSON object field as bool using `std.json.Cursor`.
+priv fn json_field_bool(cursor: std.json.Cursor, key: str) -> bool {
+    let f = cursor.field(key) catch { _ => return false }
+    f.as_bool() catch { _ => false }
+}
+
 /// Extract a nested timestamp string like `photoTakenTime.timestamp`.
 priv fn extract_nested_timestamp(root: std.json.Cursor, key: str) -> Option<i64> {
     let obj = root.field(key) catch { _ => return .None }
@@ -169,10 +175,19 @@ priv fn extract_people_names(json_text: str) -> Vec<str> {
     names
 }
 
+/// Strip a leading UTF-8 BOM (`0xEF 0xBB 0xBF`) if present so `std.json.Cursor` parses Windows-encoded JSON files.
+priv fn strip_utf8_bom(s: str) -> str {
+    if s.len() >= 3 && s.byte(0) == 0xEF && s.byte(1) == 0xBB && s.byte(2) == 0xBF {
+        return s[3..s.len()].clone()
+    }
+    s.clone()
+}
+
 /// Parse a Google Takeout JSON sidecar string into `ResolvedMetadata`.
 pub fn parse_sidecar_json(json_text: str) -> takeoutfixer_blood.types.ResolvedMetadata {
     let meta = takeoutfixer_blood.types.empty_metadata()
-    let root = std.json.Cursor.new(std.bytes.of_str(json_text).view_of())
+    let clean_json = strip_utf8_bom(json_text)
+    let root = std.json.Cursor.new(std.bytes.of_str(clean_json).view_of())
 
     // Timestamp: photoTakenTime preferred over creationTime
     if extract_nested_timestamp(root, "photoTakenTime") is .Some(ts) {
@@ -232,6 +247,8 @@ pub fn parse_sidecar_json(json_text: str) -> takeoutfixer_blood.types.ResolvedMe
         }
     }
     meta.people = extract_people_names(json_text)
+    meta.favorited = json_field_bool(root, "favorited")
+    meta.archived = json_field_bool(root, "archived")
 
     meta
 }
@@ -277,6 +294,23 @@ test "parse_sidecar_json normalizes millisecond timestamps" {
     let meta = parse_sidecar_json(sample)
     assert meta.timestamp_unix == .Some(1700000000)
     assert meta.timestamp_source == .JsonPhotoTakenTime
+}
+
+test "parse_sidecar_json strips UTF-8 BOM before parsing" {
+    let bom_bytes: Vec<u8> = [0xEF, 0xBB, 0xBF]
+    bom_bytes.push_bytes(std.bytes.of_str("{\"photoTakenTime\":{\"timestamp\":\"1700000000\"},\"favorited\":true,\"description\":\"BOM test\"}"))
+    let bom_str = bom_bytes.to_str() catch { _ => "" }
+    let meta = parse_sidecar_json(bom_str)
+    assert meta.timestamp_unix == .Some(1700000000)
+    assert meta.favorited
+    assert meta.description == .Some("BOM test")
+}
+
+test "parse_sidecar_json parses favorited and archived flags" {
+    let sample = "{\"photoTakenTime\":{\"timestamp\":\"1700000000\"},\"favorited\":true,\"archived\":true}"
+    let meta = parse_sidecar_json(sample)
+    assert meta.favorited
+    assert meta.archived
 }
 
 test "parse_date_from_filename parses standard patterns" {

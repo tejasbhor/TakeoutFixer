@@ -68,7 +68,12 @@ pub fn format_cli_json(
 }
 
 priv fn usage_text(ver: str) -> str {
-    "TakeoutFixer ${ver} — Restore original dates for Google Photos Takeout exports\n\nUsage:\n  TakeoutFixer.exe                                  Launch desktop GUI\n  TakeoutFixer.exe --gui                            Launch desktop GUI\n  TakeoutFixer.exe <source> <output> [options]      Run headless CLI\n\nArguments:\n  <source>       Google Takeout .zip file or unzipped folder\n  <output>       Separate destination folder (never inside <source>)\n\nOptions:\n  --by-month     Organize into YYYY/MM - MonthName folders (default)\n  --albums       Keep Google album folder structure\n  --flat         Place all photos in one single folder\n  --dry-run      Preview counts without copying any files\n  --write-xmp    Also write companion .xmp sidecar files\n  --json         Emit machine-readable single-line JSON (for agents/scripts)\n  -v, --version  Print version and exit\n  -h, --help     Show this help and exit\n\nExit Codes:\n  0  Success\n  1  Runtime, I/O, or archive validation error\n  2  Invalid arguments / usage error\n"
+    "TakeoutFixer ${ver} — Restore dates, locations, captions, and people tags for Google Photos Takeout exports\n\nUsage:\n  TakeoutFixer.exe                                  Launch desktop GUI\n  TakeoutFixer.exe --gui                            Launch desktop GUI\n  TakeoutFixer.exe <source> <output> [options]      Run headless CLI\n\nArguments:\n  <source>       Google Takeout .zip file or unzipped folder\n  <output>       Separate destination folder (never inside <source>)\n\nOptions:\n  --by-month     Organize into YYYY/MM - MonthName folders (default)\n  --albums       Keep Google album folder structure\n  --flat         Place all photos in one single folder\n  --dry-run      Preview counts without copying any files\n  --write-xmp    Also write companion .xmp sidecar files\n  --json         Emit machine-readable single-line JSON (for agents/scripts)\n  -v, --version  Print version and exit\n  -h, --help     Show this help and exit\n\nExit Codes:\n  0  Success\n  1  Runtime, I/O, or archive validation error\n  2  Invalid arguments / usage error\n"
+}
+
+// Relative paths get no long-path prefix from Windows, so Takeout's long file names would fail.
+priv fn full_path(p: str) -> str needs { std.sys.Fs } {
+    try { std.path.resolve(p)? } catch { _ => p }
 }
 
 priv fn emit_error(json_mode: bool, msg: str) needs { std.sys.Stdio } {
@@ -113,8 +118,8 @@ pub fn main() -> u8 {
             }
             return 2
         }
-        let source = opts.positional[0].clone()
-        let output = opts.positional[1].clone()
+        let source = full_path(opts.positional[0].clone())
+        let output = full_path(opts.positional[1].clone())
         let is_zip = takeoutfixer_blood.classify.extension_lower(source) == "zip"
         if !is_zip && !opts.dry_run && takeoutfixer_blood.pipeline.paths_overlap(source, output) {
             emit_error(opts.json_output, "Destination folder cannot be inside the source folder.")
@@ -127,10 +132,12 @@ pub fn main() -> u8 {
             duplicate_action: .MoveToFolder,
             dry_run: opts.dry_run,
         }
+        let work = if is_zip { "${output}_tmp_workspace" } else { "" }
+        takeoutfixer_blood.ui_app.cleanup_workspace_safe(work.clone())
+        defer takeoutfixer_blood.ui_app.cleanup_workspace_safe(work.clone())
         let summary_opt: Option<takeoutfixer_blood.types.RunSummary> = try {
             if is_zip {
-                let work = "${output}_tmp_workspace"
-                .Some(takeoutfixer_blood.pipeline.run_zip_pipeline_opts([source.clone()], work, cfg, opts.write_xmp)?)
+                .Some(takeoutfixer_blood.pipeline.run_zip_pipeline_opts([source.clone()], work.clone(), cfg, opts.write_xmp)?)
             } else {
                 .Some(takeoutfixer_blood.pipeline.run_folder_pipeline_opts(cfg, opts.write_xmp)?)
             }
@@ -195,4 +202,17 @@ test "format_cli_json escapes windows backslashes and emits summary fields" {
     assert j.contains("\"processed_ok\":151")
     assert j.contains("\"duplicates_removed\":3")
     assert j.contains("\"report_path\":\"E:\\\\Out\\\\takeoutfixer_report.txt\"")
+}
+
+test "full_path anchors relative paths so long file names can be written" {
+    provide { std.sys.Host } {
+        let dir = full_path("long_path_test_tmp_workspace")
+        assert std.path.is_fully_qualified_win(dir)
+        let sub = "${dir}\\Takeout\\Google Photos\\Trip"
+        std.sys.Fs.make_dir_all(sub)?
+        let name = std.text.join(Vec.filled(180, "L"), "")
+        std.sys.Fs.write("${sub}\\${name}.jpg", std.bytes.of_str("x"))?
+        takeoutfixer_blood.ui_app.cleanup_workspace_safe(dir.clone())
+        assert !(std.sys.Fs.exists(dir)?)
+    }
 }

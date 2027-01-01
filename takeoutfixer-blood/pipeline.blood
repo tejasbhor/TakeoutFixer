@@ -111,6 +111,35 @@ pub fn collect_files(root: str, current: str, mut media: Vec<takeoutfixer_blood.
 /// When `write_xmp` is true, companion `.xmp` sidecars are written next to each exported file.
 /// Always writes `<output>/takeoutfixer_timestamps.tsv` (`path\tunix_ts`) during export so
 /// platform hosts can apply native OS creation/modified timestamps in one fast batch.
+/// Write `data` to `dest`, embedding JPEG EXIF metadata losslessly when possible.
+/// Falls back to an `.xmp` sidecar for non-JPEGs (or unreadable JPEGs) with location, caption, or people tags,
+/// and always writes `.xmp` when `write_xmp` is true.
+pub fn write_media_with_metadata(
+    data: Vec<u8>,
+    dest: str,
+    meta: Option<takeoutfixer_blood.types.ResolvedMetadata>,
+    write_xmp: bool,
+) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let merged: Vec<u8> = Vec.new<u8>()
+    let embedded = false
+    if meta is .Some(m) {
+        embedded = takeoutfixer_blood.exif.embed_jpeg(data, m.clone(), mut merged)
+    }
+    if embedded {
+        std.sys.Fs.write(dest.clone(), merged)?
+    } else {
+        std.sys.Fs.write(dest.clone(), data)?
+    }
+    if meta is .Some(m) {
+        let extras = m.latitude is .Some(_) || m.description is .Some(_) || m.people.len() > 0 || m.favorited || m.archived
+        if write_xmp || (!embedded && extras) {
+            let xmp = takeoutfixer_blood.output.render_xmp_sidecar(m.clone())
+            std.sys.Fs.write("${dest}.xmp", std.bytes.of_str(xmp))?
+        }
+    }
+    embedded
+}
+
 pub fn run_folder_pipeline_opts(config: takeoutfixer_blood.types.JobConfig, write_xmp: bool) -> takeoutfixer_blood.types.RunSummary needs { std.sys.Fs } fails { std.sys.IoError } {
     let summary = takeoutfixer_blood.types.empty_summary(config.output_path.clone(), config.dry_run)
     if config.input_paths.len() == 0 {
@@ -165,12 +194,8 @@ pub fn run_folder_pipeline_opts(config: takeoutfixer_blood.types.JobConfig, writ
             std.sys.Fs.make_dir_all(dir)?
         }
         let data = std.sys.Fs.read(matched[i].source_path)?
-        std.sys.Fs.write(dest, data)?
+        let _ = write_media_with_metadata(data, dest.clone(), matched[i].resolved_metadata.clone(), write_xmp)?
         if matched[i].resolved_metadata is .Some(m) {
-            if write_xmp {
-                let xmp = takeoutfixer_blood.output.render_xmp_sidecar(m.clone())
-                std.sys.Fs.write("${dest}.xmp", std.bytes.of_str(xmp))?
-            }
             if m.timestamp_unix is .Some(ts) {
                 ts_manifest.push("${dest}\t${ts}\n")
             }
