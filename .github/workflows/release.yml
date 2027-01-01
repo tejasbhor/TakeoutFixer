@@ -1,58 +1,76 @@
 name: Release
+
 on:
   push:
     tags:
       - 'v*'
 
+permissions:
+  contents: write
+
+env:
+  BLOOD_VERSION: "0.0.28"
+  BLOOD_WIN_URL: "https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-windows-x86_64.zip"
+  BLOOD_WIN_SHA256: "096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b"
+
 jobs:
-  release:
-    permissions:
-      contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [macos-latest, ubuntu-24.04, windows-latest]
-    runs-on: ${{ matrix.platform }}
+  release-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Install dependencies (Ubuntu only)
-        if: matrix.platform == 'ubuntu-24.04'
+      - name: Cache Blood toolchain
+        id: blood-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.LOCALAPPDATA }}\Programs\Blood
+          key: blood-${{ env.BLOOD_VERSION }}-windows-x64
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        if: steps.blood-cache.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+          $zip = Join-Path $env:RUNNER_TEMP "blood.zip"
+          Invoke-WebRequest -Uri $env:BLOOD_WIN_URL -OutFile $zip
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $env:BLOOD_WIN_SHA256) {
+            throw "Blood SHA-256 mismatch: expected $($env:BLOOD_WIN_SHA256), got $actual"
+          }
+          $dest = Join-Path $env:LOCALAPPDATA "Programs\Blood"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Expand-Archive -Path $zip -DestinationPath $dest -Force
+          $binCheck = Join-Path $dest "bin\blood.exe"
+          if (-not (Test-Path $binCheck)) {
+            $nested = Get-ChildItem $dest -Directory | Where-Object { Test-Path (Join-Path $_.FullName "bin\blood.exe") } | Select-Object -First 1
+            if ($nested) {
+              Get-ChildItem $nested.FullName | Move-Item -Destination $dest -Force
+              Remove-Item $nested.FullName -Force -Recurse
+            }
+          }
 
-      - name: Rust setup
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Inno Setup 6
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") -and -not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup --yes --no-progress
+          }
 
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
+      - name: Build, test, and package Windows installer
+        run: |
+          $ver = "${{ github.ref_name }}".TrimStart('v')
+          .\takeoutfixer-blood\scripts\build-windows.ps1 -Version $ver
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          workspaces: './src-tauri -> target'
-
-      - name: Sync node version and setup cache
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: 'npm'
-
-      - name: Install frontend dependencies
-        run: npm ci
-      - run: node --test tests/validation.test.mjs
-      - run: npm run build
-      - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --lib --tests
-        env:
-          CARGO_PROFILE_DEV_DEBUG: '0'
-
-
-      - name: Build the app
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: ${{ github.ref_name }}
-          releaseName: 'TakeoutFixer __VERSION__'
-          releaseBody: 'See the assets below to download the latest version of TakeoutFixer for your platform.'
-          releaseDraft: true
-          prerelease: false
+          tag_name: ${{ github.ref_name }}
+          name: "TakeoutFixer ${{ github.ref_name }}"
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          files: |
+            takeoutfixer-blood/dist/TakeoutFixer_Setup_*.exe
+            takeoutfixer-blood/dist/TakeoutFixer.exe
+            takeoutfixer-blood/dist/SHA256SUMS.txt
+            takeoutfixer-blood/dist/update-windows-x64.json

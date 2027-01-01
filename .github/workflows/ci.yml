@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: "0.0.28"
+  BLOOD_WIN_URL: "https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-windows-x86_64.zip"
+  BLOOD_WIN_SHA256: "096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b"
+
+jobs:
+  check-and-test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache Blood toolchain
+        id: blood-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.LOCALAPPDATA }}\Programs\Blood
+          key: blood-${{ env.BLOOD_VERSION }}-windows-x64
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        if: steps.blood-cache.outputs.cache-hit != 'true'
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "blood.zip"
+          Invoke-WebRequest -Uri $env:BLOOD_WIN_URL -OutFile $zip
+          $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $env:BLOOD_WIN_SHA256) {
+            throw "Blood SHA-256 mismatch: expected $($env:BLOOD_WIN_SHA256), got $actual"
+          }
+          $dest = Join-Path $env:LOCALAPPDATA "Programs\Blood"
+          New-Item -ItemType Directory -Force -Path $dest | Out-Null
+          Expand-Archive -Path $zip -DestinationPath $dest -Force
+          # Handle single nested folder inside archive if present
+          $binCheck = Join-Path $dest "bin\blood.exe"
+          if (-not (Test-Path $binCheck)) {
+            $nested = Get-ChildItem $dest -Directory | Where-Object { Test-Path (Join-Path $_.FullName "bin\blood.exe") } | Select-Object -First 1
+            if ($nested) {
+              Get-ChildItem $nested.FullName | Move-Item -Destination $dest -Force
+              Remove-Item $nested.FullName -Force -Recurse
+            }
+          }
+
+      - name: Add Blood & LLVM to PATH
+        run: |
+          "$env:LOCALAPPDATA\Programs\Blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          if (Test-Path "C:\Program Files\LLVM\bin") {
+            "C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+
+      - name: Verify Blood version
+        run: blood --version
+
+      - name: Run static checks and tests
+        working-directory: takeoutfixer-blood
+        run: |
+          blood check --all-errors
+          blood test --all-reaching
