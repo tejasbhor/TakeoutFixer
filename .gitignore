@@ -25,6 +25,7 @@ takeoutfixer-blood/takeoutfixer_blood
 
 # Third-party reference clones (never commit)
 bleed/
+bloodshot/
 
 # Logs
 logs/
