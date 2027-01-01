@@ -14,6 +14,7 @@ Clean, private, offline — zero uploads, zero accounts, zero subscriptions.
   <a href="https://github.com/tejasbhor/TakeoutFixer/releases/latest"><img src="https://img.shields.io/github/v/release/tejasbhor/TakeoutFixer?label=release" alt="Latest release"></a>
   <a href="https://github.com/tejasbhor/TakeoutFixer/releases"><img src="https://img.shields.io/github/downloads/tejasbhor/TakeoutFixer/total" alt="Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
+  <a href="https://github.com/sponsors/tejasbhor"><img src="https://img.shields.io/badge/sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors&logoColor=white" alt="Sponsor on GitHub"></a>
 </p>
 
 </div>
@@ -126,7 +127,7 @@ TakeoutFixer is free, open source, and built independently with no ads, telemetr
 
 If it saved your photo library:
 - **Star the repository** so other people struggling with Google Takeout can find it.
-- **Sponsor development** via the **Sponsor** button at the top of this repo (supports cross-platform builds for macOS, Linux, and Android, plus Windows code signing).
+- **Sponsor development** via [GitHub Sponsors](https://github.com/sponsors/tejasbhor) (supports cross-platform builds for macOS, Linux, and Android, plus Windows code signing).
 - **Share feedback or report bugs** on [GitHub Issues](https://github.com/tejasbhor/TakeoutFixer/issues).
 
 ---
