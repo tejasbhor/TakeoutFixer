@@ -12,7 +12,7 @@ Clean, private, offline — zero uploads, zero accounts, zero subscriptions.
 <p>
   <a href="https://github.com/tejasbhor/TakeoutFixer/actions/workflows/ci.yml"><img src="https://github.com/tejasbhor/TakeoutFixer/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="https://github.com/tejasbhor/TakeoutFixer/releases/latest"><img src="https://img.shields.io/github/v/release/tejasbhor/TakeoutFixer?label=release" alt="Latest release"></a>
-  <a href="https://github.com/tejasbhor/TakeoutFixer/releases"><img src="https://img.shields.io/github/downloads/tejasbhor/TakeoutFixer/total" alt="Downloads"></a>
+  <a href="https://github.com/tejasbhor/TakeoutFixer/releases/latest"><img src="https://img.shields.io/badge/platform-Windows%2011-0078D4?logo=windows11&logoColor=white" alt="Windows 11"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
   <a href="https://github.com/sponsors/tejasbhor"><img src="https://img.shields.io/badge/sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors&logoColor=white" alt="Sponsor on GitHub"></a>
 </p>
@@ -87,8 +87,23 @@ TakeoutFixer.exe "E:\Takeout\takeout-001.zip" "E:\Restored" --by-month --json
 ```
 
 ```json
-{"ok":true,"version":"1.1.0","mode":"by-month","dry_run":false,"input":"E:\\Takeout\\takeout-001.zip","output":"E:\\Restored","total_input_files":154,"processed_ok":151,"duplicates_removed":3,"undated_files":0,"unmatched_sidecars":4,"errors":0,"report_path":"E:\\Restored\\takeoutfixer_report.txt"}
+{
+  "ok": true,
+  "version": "1.1.0",
+  "mode": "by-month",
+  "dry_run": false,
+  "input": "E:\\Takeout\\takeout-001.zip",
+  "output": "E:\\Restored",
+  "total_input_files": 154,
+  "processed_ok": 151,
+  "duplicates_removed": 3,
+  "undated_files": 0,
+  "unmatched_sidecars": 4,
+  "errors": 0,
+  "report_path": "E:\\Restored\\takeoutfixer_report.txt"
+}
 ```
+*(Emitted as single-line JSON on `stdout` for easy parsing.)*
 
 **Exit codes:** `0` success · `1` runtime, I/O, or archive error · `2` invalid arguments.
 
