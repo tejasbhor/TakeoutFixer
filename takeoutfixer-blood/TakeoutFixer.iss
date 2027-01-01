@@ -34,8 +34,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "dist\TakeoutFixer.exe"; DestDir: "{app}"; DestName: "TakeoutFixer.exe"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "assets\TakeoutFixer_GPhotos.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
-Source: "assets\logo_64.png"; DestDir: "{app}\assets"; Flags: ignoreversion
-Source: "assets\logo_128.png"; DestDir: "{app}\assets"; Flags: ignoreversion
+Source: "assets\logo_gphotos_256.png"; DestDir: "{app}\assets"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\TakeoutFixer"; Filename: "{app}\TakeoutFixer.exe"; IconFilename: "{app}\assets\TakeoutFixer_GPhotos.ico"
