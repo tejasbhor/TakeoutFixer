@@ -19,6 +19,8 @@ Clean, private, offline — zero uploads, zero accounts, zero subscriptions.
 
 </div>
 
+https://github.com/user-attachments/assets/93be7829-2f62-484c-aafc-7de3bd36306f
+
 When you export your library with **Google Takeout**, Google strips original capture dates into separate `.json` and `.supplemental-metadata.json` files — leaving every photo stamped with today's download date.
 
 **TakeoutFixer** reads your `.zip` archives directly, matches every photo and video to its original metadata, removes duplicate copies, writes dates, locations, captions, and people tags back inside your JPEGs (with `.xmp` sidecars for other formats), and organizes a clean copy into folders you choose. Your original archives are never modified.
