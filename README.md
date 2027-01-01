@@ -4,7 +4,7 @@
 
 # TakeoutFixer
 
-**Restore the original dates of photos and videos exported from Google Photos.**<br>
+**Restore original dates, locations, captions, and people tags for Google Photos Takeout exports.**<br>
 Clean, private, offline — zero uploads, zero accounts, zero subscriptions.
 
 [Download](https://github.com/tejasbhor/TakeoutFixer/releases/latest) &nbsp;·&nbsp; [Takeout Guide](#exporting-from-google-photos) &nbsp;·&nbsp; [CLI & Agents](#headless-cli--ai-agents) &nbsp;·&nbsp; [Architecture](docs/architecture.md) &nbsp;·&nbsp; [Support](#support-the-project)
@@ -21,7 +21,7 @@ Clean, private, offline — zero uploads, zero accounts, zero subscriptions.
 
 When you export your library with **Google Takeout**, Google strips original capture dates into separate `.json` and `.supplemental-metadata.json` files — leaving every photo stamped with today's download date.
 
-**TakeoutFixer** reads your `.zip` archives directly, matches every photo and video to its original metadata, removes duplicate copies, restores the real capture dates, and organizes a clean copy into folders you choose. Your original archives are never modified.
+**TakeoutFixer** reads your `.zip` archives directly, matches every photo and video to its original metadata, removes duplicate copies, writes dates, locations, captions, and people tags back inside your JPEGs (with `.xmp` sidecars for other formats), and organizes a clean copy into folders you choose. Your original archives are never modified.
 
 ---
 
@@ -31,7 +31,7 @@ Each platform gets its own **native** app — built for that operating system's 
 
 | Platform | Implementation | Status |
 | --- | --- | --- |
-| **Windows 10/11 (x64)** | Native [Blood](https://github.com/anomalyco/blood) app (Direct3D 12 + DirectWrite) | **Available** — [Download `v1.1.0`](https://github.com/tejasbhor/TakeoutFixer/releases/latest) |
+| **Windows 10/11 (x64)** | Native [Blood](https://github.com/anomalyco/blood) app (Direct3D 12 + DirectWrite) | **Available** — [Download `v1.2.0`](https://github.com/tejasbhor/TakeoutFixer/releases/latest) |
 | **macOS (Apple Silicon)** | Native Blood app (Metal + CoreText) | Planned — [`platforms/macos`](platforms/macos/) |
 | **Linux (x86-64 / arm64)** | Native Blood app (Flatpak, AppImage, `.deb`, `.rpm`) | Planned — [`platforms/linux`](platforms/linux/) |
 | **Android (10–15+)** | Kotlin + Jetpack Compose + Storage Access Framework | Planned — [`platforms/android`](platforms/android/) |
@@ -45,6 +45,7 @@ Each platform gets its own **native** app — built for that operating system's 
 - **100% local & private.** No cloud uploads, no analytics, no accounts. TakeoutFixer only reaches the internet if you click **About → Check for Updates**.
 - **ZIP-first integrity checks.** Combines multi-part Takeout exports automatically, verifies every entry's CRC32 checksum before unpacking, checks free disk space, and blocks unsafe archive paths.
 - **Handles modern Google Takeout formats.** Matches classic `.json`, `.supplemental-metadata.json`, truncated `.supp*.json`, `-edited` variants, counter-repositioned names (`IMG(1).jpg` ↔ `IMG.jpg(1).json`), and Live Photo / RAW+JPEG pairs.
+- **Metadata back inside your photos.** Capture date (only when the camera has none), GPS location & altitude, captions (`ImageDescription` + Unicode `XPComment`), people tags (`XPKeywords`), and favorites (5-star rating) from the Takeout JSON are written into each JPEG without re-encoding it; other formats (HEIC, PNG, TIFF, videos) get them — including `Archived` tags — in an `.xmp` sidecar.
 - **Real Windows timestamps.** Restores both **Date Created** and **Date Modified** on every exported file, with optional `.xmp` sidecar export for Lightroom or digiKam.
 - **Three folder layouts.** Organize **By Year / Month**, **Keep Albums**, or place everything in **One Single Folder**, with a live preview before copying anything.
 - **Safe workflow.** Includes **Preview First** (dry run), live 5-stage progress with safe cancellation, persistent **History** with totals and filters, and a **Stable / Beta** update channel.
@@ -54,7 +55,7 @@ Each platform gets its own **native** app — built for that operating system's 
 
 ## Download & Quick Start
 
-1. Download **`TakeoutFixer_Setup_v1.1.0.exe`** (or standalone `TakeoutFixer.exe`) from [Releases](https://github.com/tejasbhor/TakeoutFixer/releases/latest).
+1. Download **`TakeoutFixer_Setup_v1.2.0.exe`** (or standalone `TakeoutFixer.exe`) from [Releases](https://github.com/tejasbhor/TakeoutFixer/releases/latest).
 2. Verify integrity against `SHA256SUMS.txt` if desired.
 3. Launch **TakeoutFixer**, click **Choose ZIP File(s)...** (or **Use Unzipped Folder**), pick a folder layout, and run **Preview First** or **Restore Photos**.
 4. Check your restored folder and `takeoutfixer_report.txt` before deleting your original Takeout archives.
@@ -89,7 +90,7 @@ TakeoutFixer.exe "E:\Takeout\takeout-001.zip" "E:\Restored" --by-month --json
 ```json
 {
   "ok": true,
-  "version": "1.1.0",
+  "version": "1.2.0",
   "mode": "by-month",
   "dry_run": false,
   "input": "E:\\Takeout\\takeout-001.zip",

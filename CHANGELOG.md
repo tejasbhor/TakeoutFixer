@@ -2,6 +2,20 @@
 
 All notable changes to TakeoutFixer are documented here. Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] - 2027-01-01
+
+### Added
+- Lossless in-file JPEG EXIF metadata writer (`exif.blood`): embeds capture date (only when the camera has none), GPS location & altitude, caption (`ImageDescription` + UTF-16LE `XPComment` for Windows Explorer/Unicode), people tags (`XPKeywords`), and `favorited` (5-star `Rating` / `RatingPercent`) without re-encoding pixels, preserving existing camera tags, maker notes, and thumbnails.
+- XMP sidecar fallback now includes GPS coordinates (`exif:GPSLatitude` / `exif:GPSLongitude`), GPS altitude (`exif:GPSAltitude` / `exif:GPSAltitudeRef`), favorites (`xmp:Rating`), and `Archived` keyword tags for non-JPEGs (HEIC, PNG, TIFF, videos) and any JPEG that cannot be rewritten cleanly.
+- Non-blocking native Windows file and folder pickers with owner window parenting, single-instance guard, error messages on launch failure, and automatic recovery if the picker helper process is killed externally.
+
+### Fixed
+- **GUI/CLI parity:** the desktop GUI now uses the same shared `write_media_with_metadata` helper as the CLI so restoring from the GUI embeds metadata identically.
+- Resolved relative CLI paths to absolute paths so Windows long-path prefixes work on deeply nested Takeout names.
+- CLI now cleans up temporary unzip workspaces both before and after runs (including on error).
+- Fixed negative (pre-1970) Unix timestamp modulo handling in `exif_date` and `render_xmp_sidecar`, and added a TIFF minimum-length guard (`< 8` bytes) for malformed EXIF APP1 segments.
+- Updated in-app and README copy to reflect dates, locations, captions, and people tags.
+
 ## [1.1.0] - 2027-01-01
 
 ### Added
