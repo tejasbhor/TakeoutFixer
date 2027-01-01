@@ -1,0 +1,286 @@
+namespace takeoutfixer_blood.parser
+
+/// Normalize Unix timestamp string (seconds or milliseconds) to seconds.
+pub fn parse_timestamp_str(raw: str) -> Option<i64> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let val = std.num.parse_i64(trimmed) catch {
+        _ => return .None
+    }
+    let secs = if val > 5000000000 { val / 1000 } else { val }
+    if secs > 0 {
+        return .Some(secs)
+    }
+    .None
+}
+
+/// Convert civil (year, month, day, hour, min, sec) UTC to Unix epoch seconds.
+pub fn ymd_hms_to_unix(y: i64, m: u64, d: u64, hh: u64, mm: u64, ss: u64) -> Option<i64> {
+    if y < 1970 || y > 2100 || m < 1 || m > 12 || d < 1 || d > 31 {
+        return .None
+    }
+    if hh > 23 || mm > 59 || ss > 59 {
+        return .None
+    }
+    let y_adj = if m <= 2 { y - 1 } else { y }
+    let era = (if y_adj >= 0 { y_adj } else { y_adj - 399 }) / 400
+    let yoe = (y_adj - era * 400).to_u64()
+    let mp = if m > 2 { m - 3 } else { m + 9 }
+    let doy = (153 * mp + 2) / 5 + d - 1
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+    let days = era * 146097 + doe.to_i64() - 719468
+    .Some(days * 86400 + hh.to_i64() * 3600 + mm.to_i64() * 60 + ss.to_i64())
+}
+
+priv fn is_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+priv fn parse_digits(s: str, start: u64, len: u64) -> Option<u64> {
+    if start + len > s.len() {
+        return .None
+    }
+    let acc: u64 = 0
+    for i in 0..len {
+        let ch = s.byte(start + i)
+        if !is_digit(ch) {
+            return .None
+        }
+        acc = acc * 10 + (ch - '0').to_u64()
+    }
+    .Some(acc)
+}
+
+/// Extract capture date from filenames like `IMG_20240802_123456.jpg` or `photo-2024-08-02.jpg`.
+pub fn parse_date_from_filename(path: str) -> Option<i64> {
+    let name = takeoutfixer_blood.classify.basename(path)
+    let n = name.len()
+    // Pattern 1: YYYYMMDD[_- ]HHMMSS (15 bytes)
+    if n >= 15 {
+        for i in 0..=(n - 15) {
+            let sep = name.byte(i + 8)
+            if sep == '_' || sep == '-' || sep == ' ' {
+                if parse_digits(name, i, 4) is .Some(y) {
+                    if parse_digits(name, i + 4, 2) is .Some(m) {
+                        if parse_digits(name, i + 6, 2) is .Some(d) {
+                            if parse_digits(name, i + 9, 2) is .Some(hh) {
+                                if parse_digits(name, i + 11, 2) is .Some(mm) {
+                                    if parse_digits(name, i + 13, 2) is .Some(ss) {
+                                        if ymd_hms_to_unix(y.to_i64(), m, d, hh, mm, ss) is .Some(ts) {
+                                            return .Some(ts)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Pattern 2: YYYY[_-]MM[_-]DD (10 bytes)
+    if n >= 10 {
+        for i in 0..=(n - 10) {
+            let sep1 = name.byte(i + 4)
+            let sep2 = name.byte(i + 7)
+            if (sep1 == '_' || sep1 == '-') && sep1 == sep2 {
+                if parse_digits(name, i, 4) is .Some(y) {
+                    if parse_digits(name, i + 5, 2) is .Some(m) {
+                        if parse_digits(name, i + 8, 2) is .Some(d) {
+                            if ymd_hms_to_unix(y.to_i64(), m, d, 0, 0, 0) is .Some(ts) {
+                                return .Some(ts)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    .None
+}
+
+/// Extract a JSON object field as a string using `std.json.Cursor`.
+priv fn json_field_str(cursor: std.json.Cursor, key: str) -> Option<str> {
+    let f = cursor.field(key) catch { _ => return .None }
+    let s = f.as_str() catch { _ => return .None }
+    .Some(s)
+}
+
+/// Extract a JSON object field as f64 using `std.json.Cursor`.
+priv fn json_field_f64(cursor: std.json.Cursor, key: str) -> Option<f64> {
+    let f = cursor.field(key) catch { _ => return .None }
+    let v = f.as_f64() catch { _ => return .None }
+    .Some(v)
+}
+
+/// Extract a nested timestamp string like `photoTakenTime.timestamp`.
+priv fn extract_nested_timestamp(root: std.json.Cursor, key: str) -> Option<i64> {
+    let obj = root.field(key) catch { _ => return .None }
+    if json_field_str(obj, "timestamp") is .Some(ts_str) {
+        return parse_timestamp_str(ts_str)
+    }
+    .None
+}
+
+/// Strip basic HTML tags (e.g., `<b>`, `<br/>`, `<a href="...">`) from Google Photos descriptions.
+pub fn strip_html(raw: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let in_tag = false
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        if b == '<' {
+            in_tag = true
+        } else if b == '>' {
+            in_tag = false
+        } else if !in_tag {
+            out.push_byte(b)
+        }
+    }
+    let text = out.to_str() catch { _ => raw.clone() }
+    text.trim()
+}
+
+/// Extract non-empty `"name"` entries from a Google Takeout `"people": [...]` JSON block.
+priv fn extract_people_names(json_text: str) -> Vec<str> {
+    let names: Vec<str> = []
+    let key = "\"people\""
+    let start_idx = json_text.find(key) catch { _ => return names }
+    let tail = json_text[start_idx..json_text.len()]
+    let open_b = tail.find("[") catch { _ => return names }
+    let close_b = tail.find("]") catch { _ => return names }
+    if close_b <= open_b {
+        return names
+    }
+    let arr = tail[(open_b + 1)..close_b]
+    let pos: u64 = 0
+    while pos < arr.len() {
+        let found = arr.find_from("\"name\"", pos) catch { _ => break }
+        let colon = arr.find_from(":", found + 6) catch { _ => break }
+        let q1 = arr.find_from("\"", colon + 1) catch { _ => break }
+        let q2 = arr.find_from("\"", q1 + 1) catch { _ => break }
+        let nm = arr[(q1 + 1)..q2].trim()
+        if !nm.is_empty() && !names.contains(nm) {
+            names.push(nm)
+        }
+        pos = q2 + 1
+    }
+    names
+}
+
+/// Parse a Google Takeout JSON sidecar string into `ResolvedMetadata`.
+pub fn parse_sidecar_json(json_text: str) -> takeoutfixer_blood.types.ResolvedMetadata {
+    let meta = takeoutfixer_blood.types.empty_metadata()
+    let root = std.json.Cursor.new(std.bytes.of_str(json_text).view_of())
+
+    // Timestamp: photoTakenTime preferred over creationTime
+    if extract_nested_timestamp(root, "photoTakenTime") is .Some(ts) {
+        meta.timestamp_unix = .Some(ts)
+        meta.timestamp_source = .JsonPhotoTakenTime
+    } else if extract_nested_timestamp(root, "creationTime") is .Some(ts) {
+        meta.timestamp_unix = .Some(ts)
+        meta.timestamp_source = .JsonCreationTime
+    }
+
+    // GPS: geoData preferred unless missing/zero, then fall back to geoDataExif
+    let lat: Option<f64> = .None
+    let lon: Option<f64> = .None
+    let alt: Option<f64> = .None
+    let geo_opt: Option<std.json.Cursor> = try { .Some(root.field("geoData")?) } catch { _ => .None }
+    if geo_opt is .Some(geo) {
+        lat = json_field_f64(geo, "latitude")
+        lon = json_field_f64(geo, "longitude")
+        alt = json_field_f64(geo, "altitude")
+    }
+    let lat_v = lat ?? 0.0
+    let lon_v = lon ?? 0.0
+    if lat_v == 0.0 && lon_v == 0.0 {
+        let geo_ex_opt: Option<std.json.Cursor> = try { .Some(root.field("geoDataExif")?) } catch { _ => .None }
+        if geo_ex_opt is .Some(geo_ex) {
+            lat = json_field_f64(geo_ex, "latitude")
+            lon = json_field_f64(geo_ex, "longitude")
+            alt = json_field_f64(geo_ex, "altitude")
+        }
+    }
+    let f_lat = lat ?? 0.0
+    let f_lon = lon ?? 0.0
+    if (f_lat != 0.0 || f_lon != 0.0)
+        && f_lat >= -90.0 && f_lat <= 90.0
+        && f_lon >= -180.0 && f_lon <= 180.0
+    {
+        meta.latitude = .Some(f_lat)
+        meta.longitude = .Some(f_lon)
+        if alt is .Some(a) {
+            if a >= -500.0 && a <= 20000.0 {
+                meta.altitude = .Some(a)
+            }
+        }
+    }
+
+    // Description (HTML stripped) & Title & People
+    if json_field_str(root, "description") is .Some(d) {
+        let cleaned = strip_html(d)
+        if !cleaned.is_empty() {
+            meta.description = .Some(cleaned)
+        }
+    }
+    if json_field_str(root, "title") is .Some(t) {
+        let trimmed = t.trim()
+        if !trimmed.is_empty() {
+            meta.title = .Some(trimmed)
+        }
+    }
+    meta.people = extract_people_names(json_text)
+
+    meta
+}
+
+/// Resolve metadata for a single media file using its JSON sidecar and filename fallbacks.
+pub fn parse_and_resolve(mut media: takeoutfixer_blood.types.MediaFile) needs { std.sys.Fs } {
+    let meta = takeoutfixer_blood.types.empty_metadata()
+    if media.sidecar_path is .Some(sp) {
+        let text_opt: Option<str> = try { .Some(std.sys.Fs.read_text(sp)?) } catch { _ => .None }
+        if text_opt is .Some(text) {
+            meta = parse_sidecar_json(text)
+        }
+    }
+    if meta.timestamp_unix is .None {
+        if parse_date_from_filename(media.source_path) is .Some(ts) {
+            meta.timestamp_unix = .Some(ts)
+            meta.timestamp_source = .Filename
+        }
+    }
+    media.resolved_metadata = .Some(meta)
+}
+
+test "parse_sidecar_json strips HTML from description and extracts people" {
+    let sample = "{\"photoTakenTime\":{\"timestamp\":\"1700000000\"},\"description\":\"<b>Sunset</b> at beach\",\"people\":[{\"name\":\"Tejas\"},{\"name\":\"Aarav\"}]}"
+    let meta = parse_sidecar_json(sample)
+    assert meta.description == .Some("Sunset at beach")
+    assert meta.people.len() == 2
+    assert meta.people[0] == "Tejas"
+    assert meta.people[1] == "Aarav"
+}
+
+test "parse_sidecar_json handles creationTime fallback and geoDataExif" {
+    let sample = "{\"creationTime\":{\"timestamp\":\"1700000000\"},\"geoData\":{\"latitude\":0,\"longitude\":0},\"geoDataExif\":{\"latitude\":19.1,\"longitude\":73.2}}"
+    let meta = parse_sidecar_json(sample)
+    assert meta.timestamp_unix == .Some(1700000000)
+    assert meta.timestamp_source == .JsonCreationTime
+    assert meta.latitude == .Some(19.1)
+    assert meta.longitude == .Some(73.2)
+}
+
+test "parse_sidecar_json normalizes millisecond timestamps" {
+    let sample = "{\"photoTakenTime\":{\"timestamp\":\"1700000000000\"}}"
+    let meta = parse_sidecar_json(sample)
+    assert meta.timestamp_unix == .Some(1700000000)
+    assert meta.timestamp_source == .JsonPhotoTakenTime
+}
+
+test "parse_date_from_filename parses standard patterns" {
+    assert parse_date_from_filename("IMG_20231114_221320.jpg") == .Some(1700000000)
+    assert parse_date_from_filename("vacation-2024-05-01.png") is .Some(_)
+    assert parse_date_from_filename("random_name.jpg") is .None
+}

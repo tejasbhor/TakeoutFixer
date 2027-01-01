@@ -1,0 +1,198 @@
+namespace takeoutfixer_blood
+
+pub struct CliOptions {
+    pub show_help: bool,
+    pub show_version: bool,
+    pub json_output: bool,
+    pub dry_run: bool,
+    pub write_xmp: bool,
+    pub mode: takeoutfixer_blood.types.OutputMode,
+    pub mode_name: str,
+    pub positional: Vec<str>,
+    pub unknown_flag: str,
+}
+
+priv fn json_escape(s: str) -> str {
+    s.replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+        .replace("\t", "\\t")
+}
+
+pub fn parse_cli_args(args: [str]) -> CliOptions {
+    let opts = CliOptions {
+        show_help: false,
+        show_version: false,
+        json_output: false,
+        dry_run: false,
+        write_xmp: false,
+        mode: .ByYearMonth,
+        mode_name: "by-month",
+        positional: [],
+        unknown_flag: "",
+    }
+    for i in 0..args.len() {
+        let a = args[i].clone()
+        match a {
+            "-h" | "--help" => { opts.show_help = true }
+            "-v" | "--version" => { opts.show_version = true }
+            "--json" => { opts.json_output = true }
+            "--dry-run" => { opts.dry_run = true }
+            "--write-xmp" => { opts.write_xmp = true }
+            "--flat" => { opts.mode = .Flat; opts.mode_name = "flat" }
+            "--albums" => { opts.mode = .PreserveAlbums; opts.mode_name = "albums" }
+            "--by-month" => { opts.mode = .ByYearMonth; opts.mode_name = "by-month" }
+            _ => {
+                if a.starts_with("-") {
+                    opts.unknown_flag = a
+                } else {
+                    opts.positional.push(a)
+                }
+            }
+        }
+    }
+    opts
+}
+
+pub fn format_cli_json(
+    version: str,
+    input: str,
+    output: str,
+    mode_name: str,
+    summary: takeoutfixer_blood.types.RunSummary,
+) -> str {
+    let ok = summary.errors == 0
+    let rep = if summary.dry_run { "" } else { std.path.join(output, "takeoutfixer_report.txt").replace("/", "\\") }
+    "{\"ok\":${ok},\"version\":\"${json_escape(version)}\",\"mode\":\"${json_escape(mode_name)}\",\"dry_run\":${summary.dry_run},\"input\":\"${json_escape(input)}\",\"output\":\"${json_escape(output)}\",\"total_input_files\":${summary.total_input_files},\"processed_ok\":${summary.processed_ok},\"duplicates_removed\":${summary.duplicates_removed},\"undated_files\":${summary.undated_files},\"unmatched_sidecars\":${summary.unmatched_sidecars},\"errors\":${summary.errors},\"report_path\":\"${json_escape(rep)}\"}\n"
+}
+
+priv fn usage_text(ver: str) -> str {
+    "TakeoutFixer ${ver} — Restore original dates for Google Photos Takeout exports\n\nUsage:\n  TakeoutFixer.exe                                  Launch desktop GUI\n  TakeoutFixer.exe --gui                            Launch desktop GUI\n  TakeoutFixer.exe <source> <output> [options]      Run headless CLI\n\nArguments:\n  <source>       Google Takeout .zip file or unzipped folder\n  <output>       Separate destination folder (never inside <source>)\n\nOptions:\n  --by-month     Organize into YYYY/MM - MonthName folders (default)\n  --albums       Keep Google album folder structure\n  --flat         Place all photos in one single folder\n  --dry-run      Preview counts without copying any files\n  --write-xmp    Also write companion .xmp sidecar files\n  --json         Emit machine-readable single-line JSON (for agents/scripts)\n  -v, --version  Print version and exit\n  -h, --help     Show this help and exit\n\nExit Codes:\n  0  Success\n  1  Runtime, I/O, or archive validation error\n  2  Invalid arguments / usage error\n"
+}
+
+priv fn emit_error(json_mode: bool, msg: str) needs { std.sys.Stdio } {
+    if json_mode {
+        std.sys.Stdio.write_out("{\"ok\":false,\"error\":\"${json_escape(msg)}\"}\n") catch { _ => {} }
+    } else {
+        std.sys.Stdio.eprintln("TakeoutFixer error: ${msg}\n")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let ver = takeoutfixer_blood.ui_app.app_version()
+        let args = std.os.args()
+        if args.len() == 0 || (args.len() == 1 && args[0] == "--gui") {
+            return provide { ui.WindowHost } {
+                takeoutfixer_blood.ui_app.launch()
+            }
+        }
+        let opts = parse_cli_args(args.view_of())
+        if opts.show_help {
+            std.sys.Stdio.write_out(usage_text(ver)) catch { _ => {} }
+            return 0
+        }
+        if opts.show_version {
+            if opts.json_output {
+                std.sys.Stdio.write_out("{\"name\":\"TakeoutFixer\",\"version\":\"${json_escape(ver)}\"}\n") catch { _ => {} }
+            } else {
+                std.sys.Stdio.write_out("TakeoutFixer ${ver}\n") catch { _ => {} }
+            }
+            return 0
+        }
+        if !opts.unknown_flag.is_empty() {
+            emit_error(opts.json_output, "Unknown option: ${opts.unknown_flag}")
+            return 2
+        }
+        if opts.positional.len() < 2 {
+            if opts.json_output {
+                emit_error(true, "Expected <source> and <output> paths. Run with --help for usage.")
+            } else {
+                std.sys.Stdio.eprintln(usage_text(ver))
+            }
+            return 2
+        }
+        let source = opts.positional[0].clone()
+        let output = opts.positional[1].clone()
+        let is_zip = takeoutfixer_blood.classify.extension_lower(source) == "zip"
+        if !is_zip && !opts.dry_run && takeoutfixer_blood.pipeline.paths_overlap(source, output) {
+            emit_error(opts.json_output, "Destination folder cannot be inside the source folder.")
+            return 2
+        }
+        let cfg = takeoutfixer_blood.types.JobConfig {
+            input_paths: [source.clone()],
+            output_path: output.clone(),
+            output_mode: opts.mode,
+            duplicate_action: .MoveToFolder,
+            dry_run: opts.dry_run,
+        }
+        let summary_opt: Option<takeoutfixer_blood.types.RunSummary> = try {
+            if is_zip {
+                let work = "${output}_tmp_workspace"
+                .Some(takeoutfixer_blood.pipeline.run_zip_pipeline_opts([source.clone()], work, cfg, opts.write_xmp)?)
+            } else {
+                .Some(takeoutfixer_blood.pipeline.run_folder_pipeline_opts(cfg, opts.write_xmp)?)
+            }
+        } catch {
+            std.sys.IoError { .. } => {
+                emit_error(opts.json_output, "Could not read or write files. Check paths and free disk space.")
+                return 1
+            }
+            _ => {
+                emit_error(opts.json_output, "Archive validation failed. The ZIP file may be damaged or incomplete.")
+                return 1
+            }
+        }
+        let .Some(summary) = summary_opt else {
+            return 1
+        }
+        if !opts.dry_run {
+            takeoutfixer_blood.ui_app.apply_windows_timestamps(output)
+        }
+        if opts.json_output {
+            std.sys.Stdio.write_out(format_cli_json(ver, source, output, opts.mode_name, summary.clone())) catch { _ => {} }
+        } else {
+            let out = "Input: ${summary.total_input_files} | Saved: ${summary.processed_ok} | Duplicates removed: ${summary.duplicates_removed} | Missing dates: ${summary.undated_files} | Unused info files: ${summary.unmatched_sidecars} | Errors: ${summary.errors} | Dry run: ${summary.dry_run}\n"
+            std.sys.Stdio.write_out(out) catch { _ => {} }
+        }
+        if summary.errors > 0 { 1 } else { 0 }
+    }
+}
+
+test "parse_cli_args handles flags and positional args" {
+    let args: Vec<str> = ["E:\\in.zip", "E:\\out", "--flat", "--dry-run", "--json", "--write-xmp"]
+    let opts = parse_cli_args(args.view_of())
+    assert opts.positional.len() == 2
+    assert opts.mode_name == "flat"
+    assert opts.dry_run
+    assert opts.json_output
+    assert opts.write_xmp
+    assert opts.unknown_flag.is_empty()
+
+    let bad: Vec<str> = ["--bogus"]
+    let bopts = parse_cli_args(bad.view_of())
+    assert bopts.unknown_flag == "--bogus"
+}
+
+test "format_cli_json escapes windows backslashes and emits summary fields" {
+    let sum = takeoutfixer_blood.types.RunSummary {
+        total_input_files: 154,
+        processed_ok: 151,
+        skipped: 0,
+        errors: 0,
+        duplicates_removed: 3,
+        undated_files: 0,
+        unmatched_sidecars: 4,
+        raw_files: 0,
+        output_path: "E:\\Out",
+        dry_run: false,
+    }
+    let j = format_cli_json("1.1.0", "E:\\in.zip", "E:\\Out", "by-month", sum)
+    assert j.contains("\"ok\":true")
+    assert j.contains("\"version\":\"1.1.0\"")
+    assert j.contains("\"input\":\"E:\\\\in.zip\"")
+    assert j.contains("\"processed_ok\":151")
+    assert j.contains("\"duplicates_removed\":3")
+    assert j.contains("\"report_path\":\"E:\\\\Out\\\\takeoutfixer_report.txt\"")
+}

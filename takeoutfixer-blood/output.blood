@@ -1,0 +1,224 @@
+namespace takeoutfixer_blood.output
+
+
+/// Replace characters forbidden in Windows folder/file names and trim trailing dots/spaces.
+pub fn sanitize_segment(name: str) -> str {
+    let s = name.replace("/", "_")
+    let s = s.replace("\\", "_")
+    let s = s.replace(":", "_")
+    let s = s.replace("*", "_")
+    let s = s.replace("?", "_")
+    let s = s.replace("\"", "_")
+    let s = s.replace("<", "_")
+    let s = s.replace(">", "_")
+    let s = s.replace("|", "_").trim()
+    let end = s.len()
+    while end > 0 && (s.byte(end - 1) == '.' || s.byte(end - 1) == ' ') {
+        end -= 1
+    }
+    let trimmed = if end < s.len() { s[0..end].clone() } else { s }
+    if trimmed.is_empty() {
+        return "unnamed"
+    }
+    let lower = std.text.ascii_lower_str(trimmed)
+    match lower {
+        "con" | "prn" | "aux" | "nul"
+        | "com1" | "com2" | "com3" | "com4" | "com5" | "com6" | "com7" | "com8" | "com9"
+        | "lpt1" | "lpt2" | "lpt3" | "lpt4" | "lpt5" | "lpt6" | "lpt7" | "lpt8" | "lpt9" => "_${trimmed}",
+        _ => trimmed,
+    }
+}
+
+/// Convert Unix epoch seconds to (year, month, day) using Howard Hinnant's civil calendar algorithm.
+pub fn unix_to_ymd(ts: i64) -> (i64, u64, u64) {
+    let days = ts / 86400
+    let z = days + 719468
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let doe = (z - era * 146097).to_u64()
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe.to_i64() + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    let year = if m <= 2 { y + 1 } else { y }
+    (year, m, d)
+}
+
+/// Format month directory label matching TakeoutFixer Rust output.
+pub fn month_folder_name(month: u64) -> str {
+    match month {
+        1 => "01 - January",
+        2 => "02 - February",
+        3 => "03 - March",
+        4 => "04 - April",
+        5 => "05 - May",
+        6 => "06 - June",
+        7 => "07 - July",
+        8 => "08 - August",
+        9 => "09 - September",
+        10 => "10 - October",
+        11 => "11 - November",
+        12 => "12 - December",
+        _ => "Unknown",
+    }
+}
+
+/// Calculate target output paths for each media item, resolving collisions per directory.
+pub fn calculate_output_paths(
+    working_set: [takeoutfixer_blood.types.MediaFile],
+    output_dir: str,
+    mode: takeoutfixer_blood.types.OutputMode,
+) -> Vec<str> {
+    let out: Vec<str> = Vec.with_capacity(working_set.len())
+    let registry: Map<str, u64> = Map.new()
+    for i in 0..working_set.len() {
+        let target_dir = match mode {
+            .Flat => output_dir.clone(),
+            .ByYearMonth => {
+                if working_set[i].resolved_metadata is .Some(meta) {
+                    if meta.timestamp_unix is .Some(ts) {
+                        let (year, month, _day) = unix_to_ymd(ts)
+                        let y_dir = std.path.join(output_dir, "${year}")
+                        std.path.join(y_dir, month_folder_name(month))
+                    } else {
+                        std.path.join(output_dir, "undated")
+                    }
+                } else {
+                    std.path.join(output_dir, "undated")
+                }
+            }
+            .PreserveAlbums => {
+                if working_set[i].albums.len() > 0 {
+                    std.path.join(output_dir, sanitize_segment(working_set[i].albums[0].clone()))
+                } else {
+                    std.path.join(output_dir, "unsorted")
+                }
+            }
+        }
+        let orig = takeoutfixer_blood.classify.basename(working_set[i].source_path)
+        let key = "${target_dir}/${orig}"
+        let count = registry.lookup(key) ?? 0
+        let final_name = if count == 0 {
+            registry.insert(key, 1)
+            orig
+        } else {
+            let next = count + 1
+            registry.insert(key, next)
+            let temp_reg: Map<str, u64> = Map.new()
+            temp_reg.insert(orig.clone(), count)
+            takeoutfixer_blood.classify.resolve_name(orig, mut temp_reg)
+        }
+        out.push(std.path.join(target_dir, final_name))
+    }
+    out
+}
+
+/// Escape text for safe inclusion in XMP/XML.
+pub fn xml_escape(s: str) -> str {
+    s.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&apos;")
+}
+
+/// Format a 2-digit zero-padded number (e.g., 4 -> "04").
+priv fn pad2(n: i64) -> str {
+    if n < 10 {
+        return "0${n}"
+    }
+    "${n}"
+}
+
+/// Format an XMP sidecar XML document from resolved metadata.
+pub fn render_xmp_sidecar(meta: takeoutfixer_blood.types.ResolvedMetadata) -> str {
+    let buf = ""
+    buf.push("<x:xmpmeta xmlns:x='adobe:ns:meta/'>\n")
+    buf.push(" <rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'>\n")
+    buf.push("  <rdf:Description rdf:about=''\n")
+    buf.push("    xmlns:dc='http://purl.org/dc/elements/1.1/'\n")
+    buf.push("    xmlns:xmp='http://ns.adobe.com/xap/1.0/'\n")
+    buf.push("    xmlns:exif='http://ns.adobe.com/exif/1.0/'>\n")
+    if meta.timestamp_unix is .Some(ts) {
+        let (y, m, d) = unix_to_ymd(ts)
+        let rem = ts % 86400
+        let hh = rem / 3600
+        let mm = (rem % 3600) / 60
+        let ss = rem % 60
+        buf.push("   <xmp:CreateDate>${y}-${pad2(m.to_i64())}-${pad2(d.to_i64())}T${pad2(hh)}:${pad2(mm)}:${pad2(ss)}Z</xmp:CreateDate>\n")
+    }
+    if meta.description is .Some(desc) {
+        buf.push("   <dc:description><rdf:Alt><rdf:li xml:lang='x-default'>${xml_escape(desc)}</rdf:li></rdf:Alt></dc:description>\n")
+    }
+    if meta.people.len() > 0 {
+        buf.push("   <dc:subject><rdf:Bag>\n")
+        for i in 0..meta.people.len() {
+            buf.push("    <rdf:li>${xml_escape(meta.people[i].clone())}</rdf:li>\n")
+        }
+        buf.push("   </rdf:Bag></dc:subject>\n")
+    }
+    buf.push("  </rdf:Description>\n")
+    buf.push(" </rdf:RDF>\n")
+    buf.push("</x:xmpmeta>\n")
+    buf
+}
+
+/// Format a human-readable processing report.
+pub fn render_report(summary: takeoutfixer_blood.types.RunSummary, orphaned_sidecars: [str]) -> str {
+    let out = ""
+    out.push("===================================================\n")
+    out.push(" TakeoutFixer Photo Restore Report\n")
+    out.push("===================================================\n")
+    out.push("Photos & videos saved       : ${summary.processed_ok}\n")
+    out.push("Duplicates removed          : ${summary.duplicates_removed}\n")
+    out.push("Issues encountered          : ${summary.errors}\n")
+    out.push("Files skipped               : ${summary.skipped}\n")
+    out.push("Missing dates (undated)     : ${summary.undated_files}\n")
+    out.push("Unused Google info files    : ${summary.unmatched_sidecars}\n")
+    out.push("Preview only (no copies)    : ${if summary.dry_run { "Yes" } else { "No" }}\n")
+    out.push("\nUNUSED GOOGLE INFO FILES\n")
+    out.push("---------------------------------------------------\n")
+    if orphaned_sidecars.len() == 0 {
+        out.push("None.\n")
+    } else {
+        for i in 0..orphaned_sidecars.len() {
+            out.push("${orphaned_sidecars[i]}\n")
+        }
+    }
+    out
+}
+
+test "sanitize_segment strips windows forbidden chars, reserved names, and trailing dots" {
+    assert sanitize_segment("Trip: 2024/05 <NYC>?") == "Trip_ 2024_05 _NYC__"
+    assert sanitize_segment("CON") == "_CON"
+    assert sanitize_segment("Album... ") == "Album"
+    assert sanitize_segment("   ") == "unnamed"
+}
+
+test "unix_to_ymd converts known timestamp" {
+    // 1700000000 = 2023-11-14T22:13:20Z
+    let (y, m, d) = unix_to_ymd(1700000000)
+    assert y == 2023
+    assert m == 11
+    assert d == 14
+}
+
+test "render_xmp_sidecar emits strict zero-padded ISO-8601 CreateDate" {
+    let meta = takeoutfixer_blood.types.ResolvedMetadata {
+        timestamp_unix: .Some(1406952054),
+        timestamp_source: .JsonPhotoTakenTime,
+        latitude: .None,
+        longitude: .None,
+        altitude: .None,
+        description: .None,
+        title: .None,
+        people: [],
+    }
+    let xml = render_xmp_sidecar(meta)
+    assert xml.contains("<xmp:CreateDate>2014-08-02T04:00:54Z</xmp:CreateDate>")
+}
+
+test "xml_escape escapes special xml chars" {
+    assert xml_escape("a & b <c> \"d\"") == "a &amp; b &lt;c&gt; &quot;d&quot;"
+}

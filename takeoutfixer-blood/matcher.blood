@@ -1,0 +1,412 @@
+namespace takeoutfixer_blood.matcher
+
+pub struct MatchResult {
+    pub matched_files: Vec<takeoutfixer_blood.types.MediaFile>,
+    pub orphaned_sidecars: Vec<str>,
+}
+
+/// Compute Levenshtein edit distance on UTF-8 byte sequences.
+/// For ASCII filenames (99% of camera exports) this equals exact character distance.
+pub fn levenshtein(a: str, b: str) -> u64 {
+    let m = a.len()
+    let n = b.len()
+    if m == 0 {
+        return n
+    }
+    if n == 0 {
+        return m
+    }
+    let prev: Vec<u64> = Vec.with_capacity(n + 1)
+    for j in 0..=n {
+        prev.push(j)
+    }
+    let curr: Vec<u64> = Vec.filled(n + 1, 0)
+    for i in 1..=m {
+        curr[0] = i
+        let ca = a.byte(i - 1)
+        for j in 1..=n {
+            let cb = b.byte(j - 1)
+            let cost: u64 = if ca == cb { 0 } else { 1 }
+            let del = prev[j] + 1
+            let ins = curr[j - 1] + 1
+            let sub = prev[j - 1] + cost
+            let best = std.num.min(del, std.num.min(ins, sub))
+            curr[j] = best
+        }
+        for j in 0..=n {
+            prev[j] = curr[j]
+        }
+    }
+    prev[n]
+}
+
+/// Convert `IMG_1234(1).jpg` -> `.Some("IMG_1234.jpg(1).json")`.
+pub fn generate_repositioned_counter_name(filename: str) -> Option<str> {
+    let dot_parts = filename.split(".")
+    let pn = dot_parts.len()
+    if pn <= 1 {
+        return .None
+    }
+    let orig_ext = dot_parts[pn - 1].clone()
+    let stem = takeoutfixer_blood.classify.file_stem(filename)
+    let sn = stem.len()
+    if sn < 3 || stem.byte(sn - 1) != ')' {
+        return .None
+    }
+    // Search backward for matching '('
+    let open_pos: Option<u64> = .None
+    let idx = sn - 1
+    while idx > 0 {
+        idx -= 1
+        if stem.byte(idx) == '(' {
+            open_pos = .Some(idx)
+            break
+        }
+    }
+    let .Some(open) = open_pos else {
+        return .None
+    }
+    let inside = stem[(open + 1)..(sn - 1)]
+    if inside.is_empty() {
+        return .None
+    }
+    for k in 0..inside.len() {
+        let ch = inside.byte(k)
+        if ch < '0' || ch > '9' {
+            return .None
+        }
+    }
+    let base_stem = stem[0..open].trim()
+    .Some("${base_stem}.${orig_ext}(${inside}).json")
+}
+
+/// Helper: strip trailing `.json` (case-sensitive) if present.
+priv fn strip_json_suffix(name: str) -> str {
+    let n = name.len()
+    if n >= 5 && name[(n - 5)..n] == ".json" {
+        return name[0..(n - 5)].clone()
+    }
+    name.clone()
+}
+
+/// Helper: find index of a sidecar matching exact basename.
+priv fn find_by_name(available: [str], expected: str) -> Option<u64> {
+    for i in 0..available.len() {
+        if takeoutfixer_blood.classify.basename(available[i]) == expected {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Remove element at index preserving order.
+priv fn remove_at(mut items: Vec<str>, idx: u64) -> str {
+    let out = items[idx].clone()
+    let n = items.len()
+    let next: Vec<str> = Vec.with_capacity(n - 1)
+    for i in 0..n {
+        if i != idx {
+            next.push(items[i].clone())
+        }
+    }
+    items = next
+    out
+}
+
+/// Pair each media file with its JSON sidecar using the 8-strategy waterfall.
+/// Ambiguous fuzzy matches are intentionally left unassigned.
+pub fn match_metadata(
+    move working_set: Vec<takeoutfixer_blood.types.MediaFile>,
+    json_sidecars: [takeoutfixer_blood.types.FileEntry],
+) -> MatchResult needs { std.sys.Fs } {
+    let available: Vec<str> = Vec.with_capacity(json_sidecars.len())
+    for j in 0..json_sidecars.len() {
+        available.push(json_sidecars[j].path.clone())
+    }
+
+    // Strategy 1: Exact match with extension (IMG_1234.jpg -> IMG_1234.jpg.json)
+    // plus modern Google Takeout `.supplemental-metadata.json` (and truncated variants).
+    for i in 0..working_set.len() {
+        if working_set[i].sidecar_path is .Some(_) {
+            continue
+        }
+        let base = takeoutfixer_blood.classify.basename(working_set[i].source_path)
+        let exact_json = "${base}.json"
+        let supp_json = "${base}.supplemental-metadata.json"
+        let found: Option<u64> = if find_by_name(available.view_of(), supp_json) is .Some(idx) {
+            .Some(idx)
+        } else {
+            find_by_name(available.view_of(), exact_json)
+        }
+        if found is .Some(idx) {
+            let picked = remove_at(mut available, idx)
+            working_set[i].sidecar_path = .Some(picked)
+            working_set[i].match_strategy = .ExactWithExtension
+            continue
+        }
+        // Check truncated supplemental-metadata prefix (e.g. .supplemental-metad.json)
+        let supp_prefix = std.text.ascii_lower_str("${base}.supp")
+        for j in 0..available.len() {
+            let j_lower = std.text.ascii_lower_str(takeoutfixer_blood.classify.basename(available[j]))
+            if j_lower.starts_with(supp_prefix) && j_lower.ends_with(".json") {
+                let picked = remove_at(mut available, j)
+                working_set[i].sidecar_path = .Some(picked)
+                working_set[i].match_strategy = .ExactWithExtension
+                break
+            }
+        }
+    }
+
+    // Strategy 2: Exact match without extension (IMG_1234.jpg -> IMG_1234.json)
+    for i in 0..working_set.len() {
+        if working_set[i].sidecar_path is .Some(_) {
+            continue
+        }
+        let expected = "${takeoutfixer_blood.classify.file_stem(working_set[i].source_path)}.json"
+        if find_by_name(available.view_of(), expected) is .Some(idx) {
+            let picked = remove_at(mut available, idx)
+            working_set[i].sidecar_path = .Some(picked)
+            working_set[i].match_strategy = .ExactWithoutExtension
+        }
+    }
+
+    // Strategy 3: Truncated prefix (only for stems > 15 chars)
+    for i in 0..working_set.len() {
+        if working_set[i].sidecar_path is .Some(_) {
+            continue
+        }
+        let name_stem = std.text.ascii_lower_str(takeoutfixer_blood.classify.file_stem(working_set[i].source_path))
+        if name_stem.len() > 15 {
+            let found: Option<u64> = .None
+            for j in 0..available.len() {
+                let json_lower = std.text.ascii_lower_str(takeoutfixer_blood.classify.basename(available[j]))
+                let json_stem = strip_json_suffix(json_lower)
+                if json_stem.starts_with(name_stem) || name_stem.starts_with(json_stem) {
+                    found = .Some(j)
+                    break
+                }
+            }
+            if found is .Some(idx) {
+                let picked = remove_at(mut available, idx)
+                working_set[i].sidecar_path = .Some(picked)
+                working_set[i].match_strategy = .TruncatedPrefix
+            }
+        }
+    }
+
+    // Strategy 4: Edited variants (IMG_1234-edited.jpg -> IMG_1234.jpg.json)
+    for i in 0..working_set.len() {
+        if working_set[i].sidecar_path is .Some(_) {
+            continue
+        }
+        let name = takeoutfixer_blood.classify.basename(working_set[i].source_path)
+        if name.contains("-edited") {
+            let expected = "${name.replace("-edited", "")}.json"
+            if find_by_name(available.view_of(), expected) is .Some(idx) {
+                let picked = remove_at(mut available, idx)
+                working_set[i].sidecar_path = .Some(picked)
+                working_set[i].match_strategy = .EditedVariant
+            }
+        }
+    }
+
+    // Strategy 5: Counter reposition (IMG_1234(1).jpg -> IMG_1234.jpg(1).json)
+    for i in 0..working_set.len() {
+        if working_set[i].sidecar_path is .Some(_) {
+            continue
+        }
+        let name = takeoutfixer_blood.classify.basename(working_set[i].source_path)
+        if generate_repositioned_counter_name(name) is .Some(expected) {
+            if find_by_name(available.view_of(), expected) is .Some(idx) {
+                let picked = remove_at(mut available, idx)
+                working_set[i].sidecar_path = .Some(picked)
+                working_set[i].match_strategy = .CounterReposition
+            }
+        }
+    }
+
+    // Strategy 6: Fuzzy Levenshtein (same directory, leave ties unassigned)
+    for i in 0..working_set.len() {
+        if working_set[i].sidecar_path is .Some(_) {
+            continue
+        }
+        let src = working_set[i].source_path.clone()
+        let src_dir = takeoutfixer_blood.classify.parent_dir(src)
+        let name = takeoutfixer_blood.classify.basename(src)
+        let stem = takeoutfixer_blood.classify.file_stem(src)
+        let best_match: Option<u64> = .None
+        let best_dist: u64 = 3
+        for j in 0..available.len() {
+            if takeoutfixer_blood.classify.parent_dir(available[j]) != src_dir {
+                continue
+            }
+            let json_name = takeoutfixer_blood.classify.basename(available[j])
+            let json_stem = strip_json_suffix(json_name)
+            let dist: u64 = if !json_stem.contains(".") {
+                if stem.len() < 8 {
+                    continue
+                }
+                let d = levenshtein(stem, json_stem)
+                if d > 1 {
+                    continue
+                }
+                d
+            } else {
+                levenshtein(name, json_stem)
+            }
+            if dist < best_dist {
+                best_dist = dist
+                best_match = .Some(j)
+            } else if dist == best_dist {
+                best_match = .None
+            }
+        }
+        if best_match is .Some(idx) {
+            let picked = remove_at(mut available, idx)
+            working_set[i].sidecar_path = .Some(picked)
+            working_set[i].match_strategy = .FuzzyLevenshtein
+        }
+    }
+
+    // Strategy 7: Component grouping (Live Photos / RAW+JPEG)
+    for i in 0..working_set.len() {
+        if working_set[i].sidecar_path is .Some(_) {
+            continue
+        }
+        let cat = working_set[i].category
+        if cat == .Video || cat == .RawImage {
+            let stem = takeoutfixer_blood.classify.file_stem(working_set[i].source_path)
+            let expected = "${stem}.json"
+            if find_by_name(available.view_of(), expected) is .Some(idx) {
+                let picked = remove_at(mut available, idx)
+                working_set[i].sidecar_path = .Some(picked)
+                working_set[i].match_strategy = .LivePhotoComponent
+                continue
+            }
+            for s in 0..working_set.len() {
+                if working_set[s].category == .Image
+                    && takeoutfixer_blood.classify.file_stem(working_set[s].source_path) == stem
+                {
+                    if working_set[s].sidecar_path is .Some(sp) {
+                        working_set[i].sidecar_path = .Some(sp.clone())
+                        working_set[i].match_strategy = .LivePhotoComponent
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    // Strategy 8: Sidecar JSON `title` scan (catch-all)
+    for i in 0..working_set.len() {
+        if working_set[i].sidecar_path is .Some(_) {
+            continue
+        }
+        let target_title = std.text.ascii_lower_str(takeoutfixer_blood.classify.basename(working_set[i].source_path))
+        let best_idx: Option<u64> = .None
+        for j in 0..available.len() {
+            let content = std.sys.Fs.read_text(available[j]) catch {
+                _ => continue
+            }
+            let lower = std.text.ascii_lower_str(content)
+            if lower.contains("\"title\"") && lower.contains(target_title) {
+                best_idx = .Some(j)
+                break
+            }
+        }
+        if best_idx is .Some(idx) {
+            let picked = remove_at(mut available, idx)
+            working_set[i].sidecar_path = .Some(picked)
+            working_set[i].match_strategy = .SidecarTitleMatch
+        }
+    }
+
+    MatchResult {
+        matched_files: working_set,
+        orphaned_sidecars: available,
+    }
+}
+
+priv fn make_media(name: str) -> takeoutfixer_blood.types.MediaFile {
+    takeoutfixer_blood.types.MediaFile {
+        source_path: name.clone(),
+        category: .Image,
+        size_bytes: 100,
+        hash: 0,
+        albums: [],
+        sidecar_path: .None,
+        match_strategy: .Unmatched,
+        resolved_metadata: .None,
+    }
+}
+
+priv fn make_json(name: str) -> takeoutfixer_blood.types.FileEntry {
+    takeoutfixer_blood.types.FileEntry {
+        path: name.clone(),
+        category: .JsonSidecar,
+        size_bytes: 100,
+        hash: .None,
+        album: .None,
+    }
+}
+
+test "repositioned counter names" {
+    assert generate_repositioned_counter_name("IMG_1234(1).jpg") == .Some("IMG_1234.jpg(1).json")
+    assert generate_repositioned_counter_name("video(2).mp4") == .Some("video.mp4(2).json")
+    assert generate_repositioned_counter_name("IMG_1234.jpg") is .None
+}
+
+test "match_metadata waterfall strategies" {
+    provide { std.sys.MemFs } {
+        let media: Vec<takeoutfixer_blood.types.MediaFile> = [
+            make_media("exact_ext.jpg"),
+            make_media("exact_noext.jpg"),
+            make_media("very_long_file_name_that_gets_truncated_by_google_1234.jpg"),
+            make_media("IMG_001(1).jpg"),
+            make_media("fuzzy_match.jpg"),
+        ]
+        let jsons: Vec<takeoutfixer_blood.types.FileEntry> = [
+            make_json("exact_ext.jpg.json"),
+            make_json("exact_noext.json"),
+            make_json("very_long_file_name_that_gets_truncated_by_go.json"),
+            make_json("IMG_001.jpg(1).json"),
+            make_json("fuzz_match.json"),
+            make_json("orphaned.json"),
+        ]
+        let res = match_metadata(move media, jsons.view_of())
+        assert res.matched_files[0].match_strategy == .ExactWithExtension
+        assert res.matched_files[1].match_strategy == .ExactWithoutExtension
+        assert res.matched_files[2].match_strategy == .TruncatedPrefix
+        assert res.matched_files[3].match_strategy == .CounterReposition
+        assert res.matched_files[4].match_strategy == .FuzzyLevenshtein
+        assert res.orphaned_sidecars.len() == 1
+        assert res.orphaned_sidecars[0] == "orphaned.json"
+    }
+}
+
+test "matches modern supplemental-metadata.json sidecars" {
+    provide { std.sys.MemFs } {
+        let media: Vec<takeoutfixer_blood.types.MediaFile> = [
+            make_media("IMG_20251104_014611.jpg"),
+            make_media("very_long_file_name_photo.jpg"),
+        ]
+        let jsons: Vec<takeoutfixer_blood.types.FileEntry> = [
+            make_json("IMG_20251104_014611.jpg.supplemental-metadata.json"),
+            make_json("very_long_file_name_photo.jpg.supplemental-metad.json"),
+        ]
+        let res = match_metadata(move media, jsons.view_of())
+        assert res.matched_files[0].match_strategy == .ExactWithExtension
+        assert res.matched_files[1].match_strategy == .ExactWithExtension
+        assert res.orphaned_sidecars.len() == 0
+    }
+}
+
+test "ambiguous fuzzy matches stay unassigned" {
+    provide { std.sys.MemFs } {
+        let media: Vec<takeoutfixer_blood.types.MediaFile> = [make_media("holiday1.jpg")]
+        let jsons: Vec<takeoutfixer_blood.types.FileEntry> = [make_json("holiday2.json"), make_json("holiday3.json")]
+        let res = match_metadata(move media, jsons.view_of())
+        assert res.matched_files[0].sidecar_path is .None
+        assert res.orphaned_sidecars.len() == 2
+    }
+}

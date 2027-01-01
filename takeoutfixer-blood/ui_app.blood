@@ -1,0 +1,2172 @@
+namespace takeoutfixer_blood.ui_app
+
+@derive(Copy, Eq)
+pub enum Screen {
+    Restore,
+    History,
+    Settings,
+    About,
+}
+
+@derive(Copy, Eq)
+pub enum FlowStep {
+    Select,
+    Review,
+    Working,
+    Done,
+    Error,
+}
+
+pub enum Msg {
+    SelectScreen { screen: Screen },
+    SourceChanged { change: ui.FieldChange },
+    OutputChanged { change: ui.FieldChange },
+    BrowseZip,
+    BrowseFolder,
+    BrowseOutput,
+    PickMode { index: u64 },
+    PickDefaultMode { index: u64 },
+    PickDupAction { index: u64 },
+    PickUpdateChannel { index: u64 },
+    ToggleTheme,
+    ToggleAutoClean,
+    ToggleWriteXmp,
+    ToggleAutoCheckUpdates,
+    ResetDefaults,
+    RunRestore,
+    RunPreview,
+    CancelWork,
+    RunTick { stage: u64 },
+    OpenOutputFolder,
+    OpenReportFile,
+    OpenAppDataFolder,
+    OpenUrl { url: str },
+    CheckUpdates,
+    SetLegalSection { index: u64 },
+    ToggleReportPreview,
+    CopyOutputPath,
+    CopyHistoryPath { path: str },
+    ResetFlow,
+    RequestClearHistory,
+    CancelClearHistory,
+    ConfirmClearHistory,
+    SetHistoryFilter { index: u64 },
+    ToggleHistoryDetails { index: i64 },
+    OpenHistoryFolder { path: str },
+    OpenHistoryReport { path: str },
+}
+
+pub struct HistoryEntry {
+    pub mode_label: str,
+    pub input_path: str,
+    pub output_path: str,
+    pub total_files: u64,
+    pub processed: u64,
+    pub duplicates: u64,
+    pub undated: u64,
+    pub orphans: u64,
+    pub is_preview: bool,
+    pub run_date_label: str,
+    pub elapsed_sec: i64,
+}
+
+pub struct AppState {
+    pub screen: Screen,
+    pub step: FlowStep,
+    pub dark_mode: bool,
+    pub auto_clean_workspace: bool,
+    pub write_xmp_sidecars: bool,
+    pub default_mode_index: u64,
+    pub dup_action_index: u64,
+    pub update_channel: u64,
+    pub auto_check_updates: bool,
+    pub update_status: str,
+    pub update_latest_ver: str,
+    pub update_download_url: str,
+    pub update_has_new: bool,
+    pub legal_section: u64,
+    pub app_data_dir: str,
+    pub source_field: ui.TextField,
+    pub output_field: ui.TextField,
+    pub selected_paths: Vec<str>,
+    pub is_zip_source: bool,
+    pub mode_index: u64,
+    pub error_message: str,
+    pub open_error: str,
+    pub last_summary: Option<takeoutfixer_blood.types.RunSummary>,
+    pub last_orphans: u64,
+    pub last_elapsed_sec: i64,
+    pub report_open: bool,
+    pub path_copied: bool,
+    pub history_copied_path: str,
+    pub pending_preview: bool,
+    pub cancel_requested: bool,
+    pub work_start_unix: i64,
+    pub work_stage: u64,
+    pub work_pct: u64,
+    pub work_label: str,
+    pub work_current_file: str,
+    pub work_done: u64,
+    pub work_total: u64,
+    pub work_dups: u64,
+    pub work_undated: u64,
+    pub work_orphans: Vec<str>,
+    pub work_media: Vec<takeoutfixer_blood.types.MediaFile>,
+    pub work_targets: Vec<str>,
+    pub work_ts_buf: str,
+    pub work_eff_out: str,
+    pub work_tmp_dir: str,
+    pub work_is_zip: bool,
+    pub history: Vec<HistoryEntry>,
+    pub history_filter: u64,
+    pub history_expanded: i64,
+    pub confirm_clear_history: bool,
+}
+
+// ─── Single Source of Truth: App Identity & URLs ─────────────────────────────
+
+pub fn app_version() -> str { "1.1.0" }
+priv fn app_build_date() -> str { "2027-01-01" }
+priv fn url_github() -> str { "https://github.com/tejasbhor/TakeoutFixer" }
+priv fn url_guide() -> str { "https://github.com/tejasbhor/TakeoutFixer#readme" }
+priv fn url_issues() -> str { "https://github.com/tejasbhor/TakeoutFixer/issues" }
+priv fn url_releases() -> str { "https://github.com/tejasbhor/TakeoutFixer/releases" }
+priv fn url_author() -> str { "https://github.com/tejasbhor" }
+
+pub fn initial_state() -> AppState {
+    AppState {
+        screen: .Restore,
+        step: .Select,
+        dark_mode: true,
+        auto_clean_workspace: true,
+        write_xmp_sidecars: false,
+        default_mode_index: 0,
+        dup_action_index: 0,
+        update_channel: 0,
+        auto_check_updates: false,
+        update_status: "",
+        update_latest_ver: "",
+        update_download_url: "",
+        update_has_new: false,
+        legal_section: 0,
+        app_data_dir: "",
+        source_field: ui.TextField {},
+        output_field: ui.TextField {},
+        selected_paths: [],
+        is_zip_source: false,
+        mode_index: 0,
+        error_message: "",
+        open_error: "",
+        last_summary: .None,
+        last_orphans: 0,
+        last_elapsed_sec: 0,
+        report_open: false,
+        path_copied: false,
+        history_copied_path: "",
+        pending_preview: false,
+        cancel_requested: false,
+        work_start_unix: 0,
+        work_stage: 0,
+        work_pct: 0,
+        work_label: "",
+        work_current_file: "",
+        work_done: 0,
+        work_total: 0,
+        work_dups: 0,
+        work_undated: 0,
+        work_orphans: [],
+        work_media: [],
+        work_targets: [],
+        work_ts_buf: "",
+        work_eff_out: "",
+        work_tmp_dir: "",
+        work_is_zip: false,
+        history: [],
+        history_filter: 0,
+        history_expanded: -1,
+        confirm_clear_history: false,
+    }
+}
+
+// ─── Pure Domain & Formatting Helpers (Unit Tested) ──────────────────────────
+
+priv fn win_path(p: str) -> str {
+    p.replace("/", "\\")
+}
+
+priv fn mode_for_index(idx: u64) -> takeoutfixer_blood.types.OutputMode {
+    match idx {
+        1 => .PreserveAlbums,
+        2 => .Flat,
+        _ => .ByYearMonth,
+    }
+}
+
+priv fn mode_label(idx: u64) -> str {
+    match idx {
+        1 => "Keep Albums",
+        2 => "One Single Folder",
+        _ => "By Year / Month",
+    }
+}
+
+priv fn preview_example_path(dst: str, mode_idx: u64) -> str {
+    let base = if dst.trim().is_empty() { "C:\\Photos\\Restored" } else { win_path(dst.trim()) }
+    match mode_idx {
+        1 => "${base}\\Trip 2024\\IMG_001.jpg",
+        2 => "${base}\\IMG_001.jpg",
+        _ => "${base}\\2023\\11 - November\\IMG_001.jpg",
+    }
+}
+
+pub fn plural_runs(n: u64) -> str {
+    if n == 1 { "1 run" } else { "${n} runs" }
+}
+
+pub fn format_duration(secs: i64) -> str {
+    if secs <= 0 { return "< 1s" }
+    if secs < 60 { return "${secs}s" }
+    let mins = secs / 60
+    let rem = secs % 60
+    "${mins}m ${rem}s"
+}
+
+pub fn clean_tsv_field(s: str) -> str {
+    s.replace("\t", " ").replace("\r", " ").replace("\n", " ")
+}
+
+/// Extract (major, minor, patch, is_prerelease) from tags like "v1.2.3" or "1.2.3-beta.1".
+pub fn parse_semver_core(raw: str) -> (u64, u64, u64, bool) {
+    let s = raw.trim()
+    if s.starts_with("v") || s.starts_with("V") {
+        s = s[1..s.len()].clone()
+    }
+    let dash_parts = s.split("-")
+    let core = if dash_parts.len() > 0 { dash_parts[0].clone() } else { s.clone() }
+    let is_pre = dash_parts.len() > 1
+    let nums = core.split(".")
+    let maj: u64 = if nums.len() > 0 { std.num.parse_u64(nums[0].trim()) catch { _ => 0 } } else { 0 }
+    let min: u64 = if nums.len() > 1 { std.num.parse_u64(nums[1].trim()) catch { _ => 0 } } else { 0 }
+    let pat: u64 = if nums.len() > 2 { std.num.parse_u64(nums[2].trim()) catch { _ => 0 } } else { 0 }
+    (maj, min, pat, is_pre)
+}
+
+pub fn is_newer_version(current: str, candidate: str) -> bool {
+    let (c1, c2, c3, c_pre) = parse_semver_core(current)
+    let (n1, n2, n3, n_pre) = parse_semver_core(candidate)
+    if n1 != c1 { return n1 > c1 }
+    if n2 != c2 { return n2 > c2 }
+    if n3 != c3 { return n3 > c3 }
+    if c_pre && !n_pre { return true }
+    false
+}
+
+pub fn count_history_by_kind(items: [HistoryEntry], is_prev: bool) -> u64 {
+    let n: u64 = 0
+    for i in 0..items.len() {
+        if items[i].is_preview == is_prev { n += 1 }
+    }
+    n
+}
+
+pub fn total_restored_photos(items: [HistoryEntry]) -> u64 {
+    let n: u64 = 0
+    for i in 0..items.len() {
+        if !items[i].is_preview { n += items[i].processed }
+    }
+    n
+}
+
+pub fn total_duplicates_removed(items: [HistoryEntry]) -> u64 {
+    let n: u64 = 0
+    for i in 0..items.len() {
+        if !items[i].is_preview { n += items[i].duplicates }
+    }
+    n
+}
+
+pub fn history_matches_filter(h: HistoryEntry, filter: u64) -> bool {
+    match filter {
+        1 => !h.is_preview,
+        2 => h.is_preview,
+        _ => true,
+    }
+}
+
+pub fn serialize_settings(s: AppState) -> str {
+    let dm = if s.dark_mode { "1" } else { "0" }
+    let ac = if s.auto_clean_workspace { "1" } else { "0" }
+    let wx = if s.write_xmp_sidecars { "1" } else { "0" }
+    let au = if s.auto_check_updates { "1" } else { "0" }
+    "dark_mode\t${dm}\ndefault_mode_index\t${s.default_mode_index}\nauto_clean\t${ac}\nwrite_xmp\t${wx}\nupdate_channel\t${s.update_channel}\nauto_check_updates\t${au}\n"
+}
+
+pub fn apply_settings_tsv(mut s: AppState, raw: str) {
+    let lines = raw.lines()
+    for i in 0..lines.len() {
+        let parts = lines[i].split("\t")
+        if parts.len() >= 2 {
+            let k = parts[0].trim()
+            let val = parts[1].trim()
+            match k {
+                "dark_mode" => { s.dark_mode = val == "1" }
+                "default_mode_index" => {
+                    let idx = std.num.parse_u64(val) catch { _ => 0 }
+                    if idx <= 2 {
+                        s.default_mode_index = idx
+                        s.mode_index = idx
+                    }
+                }
+                "auto_clean" => { s.auto_clean_workspace = val == "1" }
+                "write_xmp" => { s.write_xmp_sidecars = val == "1" }
+                "update_channel" => {
+                    let ch = std.num.parse_u64(val) catch { _ => 0 }
+                    if ch <= 1 { s.update_channel = ch }
+                }
+                "auto_check_updates" => { s.auto_check_updates = val == "1" }
+                _ => {}
+            }
+        }
+    }
+}
+
+pub fn serialize_history(items: [HistoryEntry]) -> str {
+    let buf = ""
+    for i in 0..items.len() {
+        let h = items[i].clone()
+        let prev = if h.is_preview { "1" } else { "0" }
+        buf.push("${clean_tsv_field(h.mode_label)}\t${clean_tsv_field(h.input_path)}\t${clean_tsv_field(h.output_path)}\t${h.total_files}\t${h.processed}\t${h.duplicates}\t${h.undated}\t${h.orphans}\t${prev}\t${clean_tsv_field(h.run_date_label)}\t${h.elapsed_sec}\n")
+    }
+    buf
+}
+
+pub fn parse_history_tsv(raw: str) -> Vec<HistoryEntry> {
+    let out: Vec<HistoryEntry> = []
+    let lines = raw.lines()
+    for i in 0..lines.len() {
+        let line = lines[i]
+        if line.trim().is_empty() { continue }
+        let p = line.split("\t")
+        if p.len() >= 11 {
+            out.push(HistoryEntry {
+                mode_label: p[0].clone(),
+                input_path: p[1].clone(),
+                output_path: p[2].clone(),
+                total_files: std.num.parse_u64(p[3].trim()) catch { _ => 0 },
+                processed: std.num.parse_u64(p[4].trim()) catch { _ => 0 },
+                duplicates: std.num.parse_u64(p[5].trim()) catch { _ => 0 },
+                undated: std.num.parse_u64(p[6].trim()) catch { _ => 0 },
+                orphans: std.num.parse_u64(p[7].trim()) catch { _ => 0 },
+                is_preview: p[8].trim() == "1",
+                run_date_label: p[9].clone(),
+                elapsed_sec: std.num.parse_i64(p[10].trim()) catch { _ => 0 },
+            })
+        }
+    }
+    out
+}
+
+priv fn active_theme(dark: bool) -> ui.tokens.Theme {
+    if dark { .Dark } else { .Light }
+}
+
+// ─── Google Photos–Inspired Material 3 Tokens (#1A73E8 Blue + 4-Color Mark) ──
+
+priv fn c_canvas(d: bool) -> ui.Color { if d { ui.Color.from_rgb(0x131314, 1.0) } else { ui.Color.from_rgb(0xF8F9FA, 1.0) } }
+priv fn c_rail(d: bool) -> ui.Color { if d { ui.Color.from_rgb(0x1B1C1E, 1.0) } else { ui.Color.from_rgb(0xF0F4F9, 1.0) } }
+priv fn c_surface(d: bool) -> ui.Color { if d { ui.Color.from_rgb(0x202124, 1.0) } else { ui.Color.from_rgb(0xFFFFFF, 1.0) } }
+priv fn c_subtle(d: bool) -> ui.Color { if d { ui.Color.from_rgb(0x292A2D, 1.0) } else { ui.Color.from_rgb(0xE8F0FE, 1.0) } }
+priv fn c_border(d: bool) -> ui.Color { if d { ui.Color.from_rgb(0x35373B, 1.0) } else { ui.Color.from_rgb(0xDADCE0, 1.0) } }
+priv fn c_ink(d: bool) -> ui.Color { if d { ui.Color.from_rgb(0xE8EAED, 1.0) } else { ui.Color.from_rgb(0x202124, 1.0) } }
+priv fn c_muted(d: bool) -> ui.Color { if d { ui.Color.from_rgb(0x9AA0A6, 1.0) } else { ui.Color.from_rgb(0x5F6368, 1.0) } }
+priv fn c_accent() -> ui.Color { ui.Color.from_rgb(0x1A73E8, 1.0) }
+priv fn c_accent_soft(d: bool) -> ui.Color { if d { ui.Color.from_rgb(0x1A2E4C, 1.0) } else { ui.Color.from_rgb(0xE8F0FE, 1.0) } }
+priv fn c_accent_ink(d: bool) -> ui.Color { if d { ui.Color.from_rgb(0x8AB4F8, 1.0) } else { ui.Color.from_rgb(0x174EA6, 1.0) } }
+priv fn c_ok_bg(d: bool) -> ui.Color { if d { ui.Color.from_rgb(0x132C1E, 1.0) } else { ui.Color.from_rgb(0xE6F4EA, 1.0) } }
+priv fn c_ok_ink(d: bool) -> ui.Color { if d { ui.Color.from_rgb(0x81C995, 1.0) } else { ui.Color.from_rgb(0x137333, 1.0) } }
+priv fn c_warn_bg(d: bool) -> ui.Color { if d { ui.Color.from_rgb(0x302711, 1.0) } else { ui.Color.from_rgb(0xFEF7E0, 1.0) } }
+priv fn c_warn_ink(d: bool) -> ui.Color { if d { ui.Color.from_rgb(0xFDD663, 1.0) } else { ui.Color.from_rgb(0xB06000, 1.0) } }
+priv fn c_err_bg(d: bool) -> ui.Color { if d { ui.Color.from_rgb(0x3C1B1B, 1.0) } else { ui.Color.from_rgb(0xFCE8E6, 1.0) } }
+priv fn c_err_ink(d: bool) -> ui.Color { if d { ui.Color.from_rgb(0xF28B82, 1.0) } else { ui.Color.from_rgb(0xC5221F, 1.0) } }
+
+priv fn g_red() -> ui.Color { ui.Color.from_rgb(0xEA4335, 1.0) }
+priv fn g_yellow() -> ui.Color { ui.Color.from_rgb(0xFBBC05, 1.0) }
+priv fn g_green() -> ui.Color { ui.Color.from_rgb(0x34A853, 1.0) }
+priv fn g_blue() -> ui.Color { ui.Color.from_rgb(0x4285F4, 1.0) }
+
+/// Crisp vector-sharp 4-quadrant Google Photos–inspired TakeoutFixer logo mark.
+priv fn draw_brand_logo(mut v: ui.View<Msg>, key: str) {
+    let red_st = v.style(ui.Style { bg: .Some(g_red()), radius: 5.0 })
+    let yel_st = v.style(ui.Style { bg: .Some(g_yellow()), radius: 5.0 })
+    let grn_st = v.style(ui.Style { bg: .Some(g_green()), radius: 5.0 })
+    let blu_st = v.style(ui.Style { bg: .Some(g_blue()), radius: 5.0 })
+    v.col(key, ui.Box { w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, gap: 2.0 }) { mut v =>
+        v.row("lm_top", ui.Box { w: .Fill, h: .Fixed { pt: 14.0 }, gap: 2.0 }) { mut v =>
+            v.col("lm_r", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, style: red_st }) { mut _v => {} }
+            v.col("lm_y", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, style: yel_st }) { mut _v => {} }
+        }
+        v.row("lm_bot", ui.Box { w: .Fill, h: .Fixed { pt: 14.0 }, gap: 2.0 }) { mut v =>
+            v.col("lm_g", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, style: grn_st }) { mut _v => {} }
+            v.col("lm_b", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, style: blu_st }) { mut _v => {} }
+        }
+    }
+}
+
+priv fn card_st(mut v: ui.View<Msg>, d: bool, radius: f32, pad_pt: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(c_surface(d)),
+        border: .Some(c_border(d)),
+        border_w: 1.0,
+        radius: radius,
+        pad: ui.Insets.all(pad_pt),
+    })
+}
+
+priv fn primary_btn_st(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(c_accent()),
+        hover_bg: .Some(ui.Color.from_rgb(0x1B66CA, 1.0)),
+        pressed_bg: .Some(ui.Color.from_rgb(0x1558B0, 1.0)),
+        border: .Some(c_accent()),
+        hover_border: .Some(ui.Color.from_rgb(0x8AB4F8, 1.0)),
+        border_w: 1.0,
+        color: .Some(ui.Color.from_rgb(0xFFFFFF, 1.0)),
+        radius: 8.0,
+        pad: ui.Insets.xy(16.0, 9.0),
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM),
+        text_align: .Some(.Center),
+        text_trim: .Cap,
+        shadow_blur: 10.0,
+        shadow_dy: 2.0,
+        shadow_alpha: 0.20,
+    })
+}
+
+priv fn danger_btn_st(mut v: ui.View<Msg>, d: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(c_err_bg(d)),
+        hover_bg: .Some(c_err_ink(d).with_alpha(0.28)),
+        pressed_bg: .Some(c_err_ink(d).with_alpha(0.38)),
+        border: .Some(c_err_ink(d).with_alpha(0.45)),
+        border_w: 1.0,
+        color: .Some(c_err_ink(d)),
+        radius: 8.0,
+        pad: ui.Insets.xy(14.0, 8.0),
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        text_align: .Some(.Center),
+        text_trim: .Cap,
+    })
+}
+
+priv fn secondary_btn_st(mut v: ui.View<Msg>, d: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(c_subtle(d)),
+        hover_bg: .Some(c_accent_soft(d)),
+        pressed_bg: .Some(c_border(d)),
+        border: .Some(c_border(d)),
+        hover_border: .Some(c_accent().with_alpha(0.45)),
+        border_w: 1.0,
+        color: .Some(c_ink(d)),
+        radius: 8.0,
+        pad: ui.Insets.xy(14.0, 8.0),
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        text_align: .Some(.Center),
+        text_trim: .Cap,
+    })
+}
+
+priv fn ghost_btn_st(mut v: ui.View<Msg>, d: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(ui.Color.clear()),
+        hover_bg: .Some(c_subtle(d)),
+        pressed_bg: .Some(c_border(d)),
+        border: .Some(ui.Color.clear()),
+        border_w: 1.0,
+        color: .Some(c_muted(d)),
+        hover_color: .Some(c_ink(d)),
+        radius: 8.0,
+        pad: ui.Insets.xy(12.0, 8.0),
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+        text_align: .Some(.Center),
+        text_trim: .Cap,
+    })
+}
+
+priv fn enter_st(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        fade_enter: true,
+        enter_dy: 6.0,
+    })
+}
+
+priv fn stagger_st(mut v: ui.View<Msg>, dy: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        fade_enter: true,
+        enter_dy: dy,
+    })
+}
+
+priv fn draw_pill(mut v: ui.View<Msg>, key: str, label: str, bg: ui.Color, fg: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(bg), radius: 6.0, pad: ui.Insets.xy(9.0, 4.0) })
+    let ts = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(fg), text_trim: .Cap })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, style: st, align: .Center }) { mut v =>
+        v.text("t", label, ts)
+    }
+}
+
+priv fn draw_card(
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    subtitle: str,
+    d: bool,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    let st = card_st(mut v, d, 12.0, 18.0)
+    let ts = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_BOLD), color: .Some(c_ink(d)) })
+    let ss = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted(d)) })
+    v.col(key, ui.Box { w: .Fill, gap: 12.0, style: st }) { mut v =>
+        v.col("h", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.text("t", title, ts)
+            if !subtitle.is_empty() {
+                v.text("s", subtitle, ss)
+            }
+        }
+        body(mut v)
+    }
+}
+
+// ─── Safe Native Windows Helpers (Full Env + Single-Quoted Escaping) ────────
+
+priv fn ps_sq(s: str) -> str {
+    // Inside PowerShell single quotes '...' nothing is expanded (no $(), no backticks); only ' escapes as ''.
+    s.replace("'", "''")
+}
+
+priv fn resolve_app_data_dir() -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("powershell.exe")
+    cmd.args.push("-NoProfile")
+    cmd.args.push("-Command")
+    cmd.args.push("if ($$env:LOCALAPPDATA) { Write-Output (Join-Path $$env:LOCALAPPDATA 'TakeoutFixer') }")
+    let out = std.sys.Process.run(cmd) catch { _ => return "" }
+    win_path(out.stdout.trim())
+}
+
+priv fn save_settings(s: AppState) needs { std.sys.Fs } {
+    if s.app_data_dir.is_empty() { return }
+    let _ = try {
+        std.sys.Fs.make_dir_all(s.app_data_dir.clone())?
+        let path = std.path.join(s.app_data_dir, "settings.tsv")
+        std.sys.Fs.write(path, std.bytes.of_str(serialize_settings(s)))?
+    } catch { _ => {} }
+}
+
+priv fn save_history(s: AppState) needs { std.sys.Fs } {
+    if s.app_data_dir.is_empty() { return }
+    let _ = try {
+        std.sys.Fs.make_dir_all(s.app_data_dir.clone())?
+        let path = std.path.join(s.app_data_dir, "history.tsv")
+        std.sys.Fs.write(path, std.bytes.of_str(serialize_history(s.history.view_of())))?
+    } catch { _ => {} }
+}
+
+priv fn load_persisted(mut s: AppState) needs { std.sys.Fs, std.sys.Process } {
+    let dir = resolve_app_data_dir()
+    if dir.is_empty() { return }
+    s.app_data_dir = dir.clone()
+    let set_path = std.path.join(dir, "settings.tsv")
+    let has_set = try { std.sys.Fs.exists(set_path)? } catch { _ => false }
+    if has_set {
+        let raw = try { std.sys.Fs.read_text(set_path)? } catch { _ => "" }
+        if !raw.is_empty() {
+            apply_settings_tsv(mut s, raw)
+        }
+    }
+    let his_path = std.path.join(dir, "history.tsv")
+    let has_his = try { std.sys.Fs.exists(his_path)? } catch { _ => false }
+    if has_his {
+        let raw = try { std.sys.Fs.read_text(his_path)? } catch { _ => "" }
+        if !raw.is_empty() {
+            s.history = parse_history_tsv(raw)
+        }
+    }
+}
+
+priv fn current_unix_and_label() -> (i64, str) needs { std.sys.Process } {
+    let script = "$$now = [DateTimeOffset]::Now; Write-Output ($$now.ToUnixTimeSeconds().ToString() + [char]9 + $$now.ToString('MMM d, yyyy · h:mm tt'))"
+    let cmd = std.sys.command("powershell.exe")
+    cmd.args.push("-NoProfile")
+    cmd.args.push("-Command")
+    cmd.args.push(script)
+    let out = std.sys.Process.run(cmd) catch { _ => return (0, "Just now") }
+    let parts = out.stdout.trim().split("\t")
+    if parts.len() >= 2 {
+        let ts = std.num.parse_i64(parts[0].trim()) catch { _ => 0 }
+        return (ts, parts[1].trim())
+    }
+    (0, "Just now")
+}
+
+priv fn check_disk_space_ok(sources: [str], output_dir: str, is_zip: bool) -> (bool, str) needs { std.sys.Process } {
+    if !is_zip || sources.len() == 0 { return (true, "") }
+    let joined = ps_sq(std.text.join(sources.to_vec(), ";"))
+    let out_sq = ps_sq(win_path(output_dir))
+    let script = "$$src = '${joined}'.Split(';'); [int64]$$need = 0; foreach ($$f in $$src) { if (Test-Path -LiteralPath $$f) { $$need += (Get-Item -LiteralPath $$f).Length } }; $$need = [int64]($$need * 1.3); $$root = [System.IO.Path]::GetPathRoot('${out_sq}'); if (-not $$root) { Write-Output 'OK'; exit 0 }; $$di = New-Object System.IO.DriveInfo($$root); if ($$di.AvailableFreeSpace -lt $$need) { $$freeGb = [math]::Round($$di.AvailableFreeSpace / 1GB, 1); $$needGb = [math]::Round($$need / 1GB, 1); Write-Output ('LOW' + [char]9 + $$freeGb + [char]9 + $$needGb) } else { Write-Output 'OK' }"
+    let cmd = std.sys.command("powershell.exe")
+    cmd.args.push("-NoProfile")
+    cmd.args.push("-Command")
+    cmd.args.push(script)
+    let out = std.sys.Process.run(cmd) catch { _ => return (true, "") }
+    let line = out.stdout.trim()
+    if line.starts_with("LOW\t") {
+        let p = line.split("\t")
+        let free_gb = if p.len() > 1 { p[1].clone() } else { "0" }
+        let need_gb = if p.len() > 2 { p[2].clone() } else { "0" }
+        return (false, "Not enough free space on that drive (${free_gb} GB free, about ${need_gb} GB needed). Choose a drive with more space and try again.")
+    }
+    (true, "")
+}
+
+priv fn check_github_updates(channel: u64) -> (bool, str, str) needs { std.sys.Process } {
+    let url = if channel == 1 {
+        "https://api.github.com/repos/tejasbhor/TakeoutFixer/releases?per_page=10"
+    } else {
+        "https://api.github.com/repos/tejasbhor/TakeoutFixer/releases/latest"
+    }
+    let ua = "TakeoutFixer/${app_version()}"
+    let script = "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; try { $$r = Invoke-RestMethod -Uri '${url}' -Headers @{ 'User-Agent' = '${ua}' } -TimeoutSec 6; $$rel = if ($$r -is [array]) { $$r | Where-Object { -not $$_.draft } | Select-Object -First 1 } else { $$r }; if ($$rel -and $$rel.tag_name) { Write-Output ('OK' + [char]9 + $$rel.tag_name + [char]9 + $$rel.html_url) } else { Write-Output 'ERR' } } catch { Write-Output 'ERR' }"
+    let cmd = std.sys.command("powershell.exe")
+    cmd.args.push("-NoProfile")
+    cmd.args.push("-Command")
+    cmd.args.push(script)
+    let out = std.sys.Process.run(cmd) catch { _ => return (false, "", "") }
+    let line = out.stdout.trim()
+    if line.starts_with("OK\t") {
+        let p = line.split("\t")
+        if p.len() >= 3 {
+            return (true, p[1].trim(), p[2].trim())
+        }
+    }
+    (false, "", "")
+}
+
+priv fn open_url_safe(url: str) needs { std.sys.Process } {
+    if !url.starts_with("https://") { return }
+    let safe_u = ps_sq(url)
+    let cmd = std.sys.command("powershell.exe")
+    cmd.args.push("-NoProfile")
+    cmd.args.push("-Command")
+    cmd.args.push("Start-Process -FilePath '${safe_u}'")
+    let _ = std.sys.Process.run(cmd) catch { _ => return }
+}
+
+priv fn pick_zip_files_windows() -> Vec<str> needs { std.sys.Process } {
+    let script = "Add-Type -AssemblyName System.Windows.Forms; $$d = New-Object System.Windows.Forms.OpenFileDialog; $$d.Title = 'Select Google Takeout ZIP Archive(s)'; $$d.Filter = 'ZIP Archives (*.zip)|*.zip|All Files (*.*)|*.*'; $$d.Multiselect = $$true; if ($$d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { $$d.FileNames | ForEach-Object { Write-Output $$_ } }"
+    let cmd = std.sys.command("powershell.exe")
+    cmd.args.push("-NoProfile")
+    cmd.args.push("-Sta")
+    cmd.args.push("-Command")
+    cmd.args.push(script)
+    let out = std.sys.Process.run(cmd) catch { _ => return [] }
+    let paths: Vec<str> = []
+    let lines = out.stdout.lines()
+    for i in 0..lines.len() {
+        let line = lines[i].trim()
+        if !line.is_empty() {
+            paths.push(win_path(line))
+        }
+    }
+    paths
+}
+
+priv fn pick_folder_windows(title: str) -> Option<str> needs { std.sys.Process } {
+    let cs = "using System; using System.Runtime.InteropServices; public static class WinFolderPicker { [ComImport, Guid(\"DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7\")] class FileOpenDialogRCW {} [ComImport, Guid(\"42f85136-db7e-439c-85f1-e4075d135fc8\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IFileDialog { [PreserveSig] int Show(IntPtr parent); void SetFileTypes(); void SetFileTypeIndex(uint i); void GetFileTypeIndex(out uint i); void Advise(); void Unadvise(); void SetOptions(uint fos); void GetOptions(out uint fos); void SetDefaultFolder(IntPtr psi); void SetFolder(IntPtr psi); void GetFolder(out IntPtr psi); void GetCurrentSelection(out IntPtr psi); void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string name); void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string name); void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string title); void SetOkButtonLabel(); void SetFileNameLabel(); void GetResult(out IShellItem ppsi); } [ComImport, Guid(\"43826d1e-e718-42ee-bc55-a1e261c37bfe\"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IShellItem { void BindToHandler(); void GetParent(); void GetDisplayName(uint sigdnName, [MarshalAs(UnmanagedType.LPWStr)] out string name); } public static string Pick(string title) { var d = (IFileDialog)new FileOpenDialogRCW(); d.SetOptions(0x20u | 0x40u); d.SetTitle(title); if (d.Show(IntPtr.Zero) != 0) return \"\"; IShellItem item; d.GetResult(out item); string path; item.GetDisplayName(0x80058000u, out path); return path; } }"
+    let script = "Add-Type -TypeDefinition '${ps_sq(cs)}'; $$p = [WinFolderPicker]::Pick('${ps_sq(title)}'); if ($$p) { Write-Output $$p }"
+    let cmd = std.sys.command("powershell.exe")
+    cmd.args.push("-NoProfile")
+    cmd.args.push("-Sta")
+    cmd.args.push("-Command")
+    cmd.args.push(script)
+    let out = std.sys.Process.run(cmd) catch { _ => return .None }
+    let picked = out.stdout.trim()
+    if picked.is_empty() { return .None }
+    .Some(win_path(picked))
+}
+
+priv fn cleanup_workspace_safe(path: str) needs { std.sys.Process } {
+    if !path.ends_with("_tmp_workspace") { return }
+    let safe_p = ps_sq(path)
+    let script = "$$p = '${safe_p}'; if ($$p -and $$p.EndsWith('_tmp_workspace')) { $$lp = if ($$p.StartsWith('\\\\?\\')) { $$p } else { '\\\\?\\' + $$p }; if ([System.IO.Directory]::Exists($$lp)) { [System.IO.Directory]::Delete($$lp, $$true) } }"
+    let cmd = std.sys.command("powershell.exe")
+    cmd.args.push("-NoProfile")
+    cmd.args.push("-Command")
+    cmd.args.push(script)
+    let _ = std.sys.Process.run(cmd) catch { _ => return }
+}
+
+priv fn open_in_explorer(path: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let target = win_path(path)
+    let ok = try { std.sys.Fs.exists(target)? } catch { _ => false }
+    if !ok {
+        return false
+    }
+    let cmd = std.sys.command("explorer.exe")
+    cmd.args.push(target)
+    let _ = std.sys.Process.run(cmd) catch { _ => return false }
+    true
+}
+
+/// Apply original capture timestamps (Date Created + Date Modified) to every exported file in one fast batch.
+pub fn apply_windows_timestamps(output_dir: str) needs { std.sys.Process } {
+    let manifest = ps_sq(win_path(std.path.join(output_dir, "takeoutfixer_timestamps.tsv")))
+    let script = "$$m = '${manifest}'; if (-not (Test-Path -LiteralPath $$m)) { exit 0 }; [System.IO.File]::ReadAllLines($$m) | ForEach-Object { $$parts = $$_.Split([char]9); if ($$parts.Length -eq 2) { $$p = $$parts[0].Replace('/', '\\'); $$lp = if ($$p.StartsWith('\\\\?\\')) { $$p } else { '\\\\?\\' + $$p }; [int64]$$ts = 0; if ([int64]::TryParse($$parts[1], [ref]$$ts) -and $$ts -gt 0 -and [System.IO.File]::Exists($$lp)) { $$dt = [DateTimeOffset]::FromUnixTimeSeconds($$ts).UtcDateTime; [System.IO.File]::SetCreationTimeUtc($$lp, $$dt); [System.IO.File]::SetLastWriteTimeUtc($$lp, $$dt) } } }; Remove-Item -LiteralPath $$m -Force -ErrorAction SilentlyContinue"
+    let cmd = std.sys.command("powershell.exe")
+    cmd.args.push("-NoProfile")
+    cmd.args.push("-Command")
+    cmd.args.push(script)
+    let _ = std.sys.Process.run(cmd) catch { _ => return }
+}
+
+/// Copy text to the Windows clipboard safely (single-quoted, inherits full env).
+priv fn copy_to_clipboard(text: str) needs { std.sys.Process } {
+    let safe_t = ps_sq(text)
+    let cmd = std.sys.command("powershell.exe")
+    cmd.args.push("-NoProfile")
+    cmd.args.push("-Command")
+    cmd.args.push("Set-Clipboard -Value '${safe_t}'")
+    let _ = std.sys.Process.run(cmd) catch { _ => return }
+}
+
+priv fn split_source_paths(raw: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let parts = raw.split(";")
+    for i in 0..parts.len() {
+        let p = parts[i].trim()
+        if !p.is_empty() { out.push(win_path(p)) }
+    }
+    out
+}
+
+priv fn all_are_zips(paths: [str]) -> bool {
+    if paths.len() == 0 { return false }
+    for i in 0..paths.len() {
+        if takeoutfixer_blood.classify.extension_lower(paths[i]) != "zip" { return false }
+    }
+    true
+}
+
+// ─── Reusable Controls (Google Photos #1A73E8 Accent) ────────────────────────
+
+priv fn draw_toggle_row(mut v: ui.View<Msg>, key: str, label: str, hint: str, on: bool, d: bool, move msg: Msg) {
+    let lbl_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(c_ink(d)) })
+    let hint_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_muted(d)) })
+    let track_bg = if on { c_accent() } else if d { ui.Color.from_rgb(0x3C4043, 1.0) } else { ui.Color.from_rgb(0xBDC1C6, 1.0) }
+    let track_hover = if on { ui.Color.from_rgb(0x4285F4, 1.0) } else if d { ui.Color.from_rgb(0x5F6368, 1.0) } else { ui.Color.from_rgb(0x9AA0A6, 1.0) }
+    let track_st = v.style(ui.Style {
+        bg: .Some(track_bg),
+        hover_bg: .Some(track_hover),
+        radius: 12.0,
+        pad: ui.Insets.all(2.0),
+    })
+    let knob_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0xFFFFFF, 1.0)),
+        radius: 9.0,
+    })
+    let justify: ui.Justify = if on { .End } else { .Start }
+    v.row(key, ui.Box { w: .Fill, gap: 12.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+        v.col("lbl_col", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            v.text("lbl", label, lbl_st)
+            if !hint.is_empty() {
+                v.text("hnt", hint, hint_st)
+            }
+        }
+        v.row("track", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 22.0 }, style: track_st, align: .Center, justify: justify }) { mut v =>
+            v.on_click(move msg)
+            v.col("knob", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 }, style: knob_st }) { mut _v => {} }
+        }
+    }
+}
+
+priv fn draw_layout_segments(mut v: ui.View<Msg>, key: str, selected: u64, d: bool) {
+    let track_st = v.style(ui.Style {
+        bg: .Some(c_subtle(d)),
+        border: .Some(c_border(d)),
+        border_w: 1.0,
+        radius: 9.0,
+        pad: ui.Insets.all(3.0),
+    })
+    let labels: Vec<str> = ["By Year / Month", "Keep Albums", "One Single Folder"]
+    v.row(key, ui.Box { w: .Fill, gap: 4.0, style: track_st }) { mut v =>
+        for i in 0..labels.len() {
+            let active = i == selected
+            let bg = if active { c_accent_soft(d) } else { ui.Color.clear() }
+            let fg = if active { c_accent_ink(d) } else { c_muted(d) }
+            let bdr = if active { c_accent().with_alpha(0.45) } else { ui.Color.clear() }
+            let item_st = v.style(ui.Style {
+                bg: .Some(bg),
+                hover_bg: .Some(c_accent_soft(d)),
+                pressed_bg: .Some(c_accent().with_alpha(0.22)),
+                border: .Some(bdr),
+                border_w: 1.0,
+                radius: 6.0,
+            })
+            let txt_st = v.style(ui.Style {
+                color: .Some(fg),
+                font: ui.Font.sized(12.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }),
+                text_trim: .Cap,
+            })
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: item_st }) { mut v =>
+                v.on_click(Msg.PickDefaultMode { index: i })
+                v.text("lbl", labels[i], txt_st)
+            }
+        }
+    }
+}
+
+priv fn draw_channel_segments(mut v: ui.View<Msg>, key: str, selected: u64, d: bool) {
+    let track_st = v.style(ui.Style {
+        bg: .Some(c_subtle(d)),
+        border: .Some(c_border(d)),
+        border_w: 1.0,
+        radius: 9.0,
+        pad: ui.Insets.all(3.0),
+    })
+    let labels: Vec<str> = ["Stable (Recommended)", "Beta (Early Releases)"]
+    v.row(key, ui.Box { w: .Fill, gap: 4.0, style: track_st }) { mut v =>
+        for i in 0..labels.len() {
+            let active = i == selected
+            let bg = if active { c_accent_soft(d) } else { ui.Color.clear() }
+            let fg = if active { c_accent_ink(d) } else { c_muted(d) }
+            let bdr = if active { c_accent().with_alpha(0.45) } else { ui.Color.clear() }
+            let item_st = v.style(ui.Style {
+                bg: .Some(bg),
+                hover_bg: .Some(c_accent_soft(d)),
+                pressed_bg: .Some(c_accent().with_alpha(0.22)),
+                border: .Some(bdr),
+                border_w: 1.0,
+                radius: 6.0,
+            })
+            let txt_st = v.style(ui.Style {
+                color: .Some(fg),
+                font: ui.Font.sized(12.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }),
+                text_trim: .Cap,
+            })
+            v.row_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, justify: .Center, style: item_st }) { mut v =>
+                v.on_click(Msg.PickUpdateChannel { index: i })
+                v.text("lbl", labels[i], txt_st)
+            }
+        }
+    }
+}
+
+priv fn draw_rail_btn(mut v: ui.View<Msg>, key: str, label: str, active: bool, d: bool, move msg: Msg) {
+    let bg = if active { c_accent_soft(d) } else { ui.Color.clear() }
+    let fg = if active { c_accent_ink(d) } else { c_muted(d) }
+    let bdr = if active { c_accent().with_alpha(0.35) } else { ui.Color.clear() }
+    let row_st = v.style(ui.Style {
+        bg: .Some(bg),
+        hover_bg: .Some(c_accent_soft(d)),
+        pressed_bg: .Some(c_accent().with_alpha(0.22)),
+        border: .Some(bdr),
+        border_w: 1.0,
+        radius: 8.0,
+        pad: ui.Insets.xy(12.0, 9.0),
+    })
+    let txt_st = v.style(ui.Style {
+        color: .Some(fg),
+        font: ui.Font.sized(13.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }),
+        text_trim: .Cap,
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, style: row_st }) { mut v =>
+        v.on_click(move msg)
+        v.text("lbl", label, txt_st)
+    }
+}
+
+priv fn draw_rail(s: AppState, mut v: ui.View<Msg>) {
+    let d = s.dark_mode
+    let rail_st = v.style(ui.Style { bg: .Some(c_rail(d)), pad: ui.Insets.all(16.0) })
+    let brand_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_BOLD), color: .Some(c_ink(d)) })
+    let note_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_muted(d)) })
+    let badge_st = v.style(ui.Style { bg: .Some(c_ok_bg(d)), radius: 8.0, pad: ui.Insets.all(10.0) })
+    let badge_txt = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_MEDIUM), color: .Some(c_ok_ink(d)) })
+
+    v.col("rail", ui.Box { w: .Fixed { pt: 212.0 }, h: .Fill, gap: 20.0, style: rail_st }) { mut v =>
+        v.row("brand", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+            draw_brand_logo(mut v, "rail_logo")
+            v.col("brand_txt", ui.Box { gap: 1.0 }) { mut v =>
+                v.text("bt", "TakeoutFixer", brand_st)
+                v.text("bs", "Google Photos Restore", note_st)
+            }
+        }
+        v.col("nav", ui.Box { w: .Fill, h: .Fill, gap: 4.0 }) { mut v =>
+            draw_rail_btn(mut v, "n_res", "Restore", s.screen == .Restore, d, Msg.SelectScreen { screen: .Restore })
+            let h_lbl = if s.history.len() > 0 { "History (${s.history.len()})" } else { "History" }
+            draw_rail_btn(mut v, "n_his", h_lbl, s.screen == .History, d, Msg.SelectScreen { screen: .History })
+            draw_rail_btn(mut v, "n_set", "Settings", s.screen == .Settings, d, Msg.SelectScreen { screen: .Settings })
+            draw_rail_btn(mut v, "n_abt", "About", s.screen == .About, d, Msg.SelectScreen { screen: .About })
+        }
+        v.col("rail_foot", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+            v.col("trust_box", ui.Box { w: .Fill, gap: 2.0, style: badge_st }) { mut v =>
+                v.text("tb1", "100% Private & Local", badge_txt)
+                v.text("tb2", "Originals never touched.", note_st)
+            }
+            v.text("ver_txt", "Version ${app_version()} · Windows x64", note_st)
+        }
+    }
+}
+
+// ─── Stepper (Select -> Review -> Done) ──────────────────────────────────────
+
+priv fn draw_stepper(step: FlowStep, mut v: ui.View<Msg>, d: bool) {
+    let idx: u64 = match step {
+        .Select => 0,
+        .Review => 1,
+        .Working => 1,
+        .Done => 2,
+        .Error => 1,
+    }
+    let labels: Vec<str> = ["1. Choose Files", "2. Review & Save", "3. Finish"]
+    v.row("stepper", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+        for i in 0..labels.len() {
+            let is_active = i == idx
+            let is_done = i < idx
+            let bg = if is_active {
+                c_accent_soft(d)
+            } else if is_done {
+                c_ok_bg(d)
+            } else {
+                c_subtle(d)
+            }
+            let fg = if is_active {
+                c_accent_ink(d)
+            } else if is_done {
+                c_ok_ink(d)
+            } else {
+                c_muted(d)
+            }
+            v.row_ix(i, ui.Box { w: .Hug }) { mut v =>
+                draw_pill(mut v, "stp", labels[i], bg, fg)
+            }
+        }
+    }
+}
+
+priv fn draw_stat_tile(mut v: ui.View<Msg>, key: str, label: str, value: str, d: bool) {
+    let st = card_st(mut v, d, 12.0, 14.0)
+    let ls = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_BOLD), color: .Some(c_muted(d)) })
+    let vs = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_BOLD), color: .Some(c_ink(d)) })
+    v.col(key, ui.Box { w: .Fill, gap: 4.0, style: st }) { mut v =>
+        v.text("l", label, ls)
+        v.text("v", value, vs)
+    }
+}
+
+priv fn draw_info_tile(mut v: ui.View<Msg>, key: str, label: str, value: str, d: bool) {
+    let st = card_st(mut v, d, 12.0, 14.0)
+    let ls = v.style(ui.Style { font: ui.Font.sized(10.0, ui.FACE_BOLD), color: .Some(c_muted(d)) })
+    let vs = v.style(ui.Style { font: ui.Font.sized(14.0, ui.FACE_BOLD), color: .Some(c_ink(d)) })
+    v.col(key, ui.Box { w: .Fill, gap: 4.0, style: st }) { mut v =>
+        v.text("l", label, ls)
+        v.text("v", value, vs)
+    }
+}
+
+// ─── Step 1: Choose Files ────────────────────────────────────────────────────
+
+priv fn draw_select_step(s: AppState, mut v: ui.View<Msg>) {
+    let d = s.dark_mode
+    let hero_st = card_st(mut v, d, 12.0, 40.0)
+    let h_st = v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_BOLD), color: .Some(c_ink(d)) })
+    let p_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(c_muted(d)) })
+    let cta_st = primary_btn_st(mut v)
+    let sec_st = secondary_btn_st(mut v, d)
+
+    let en = enter_st(mut v)
+    v.col("sel_wrap", ui.Box { w: .Fill, gap: 16.0, style: en }) { mut v =>
+        v.col("hero", ui.Box { w: .Fill, gap: 14.0, align: .Center, style: hero_st }) { mut v =>
+            v.text("ht", "Restore your Google Photos library", h_st)
+            v.text("hp", "Pick your Google Takeout .zip files to restore original photo dates and organize clean copies.", p_st)
+            v.row("h_btns", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                v.button_styled("btn_zip", "Choose ZIP File(s)...", cta_st, Msg.BrowseZip)
+                v.button_styled("btn_dir", "Use Unzipped Folder", sec_st, Msg.BrowseFolder)
+            }
+        }
+        v.row("assurances", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+            let s1 = stagger_st(mut v, 5.0)
+            let s2 = stagger_st(mut v, 10.0)
+            let s3 = stagger_st(mut v, 15.0)
+            v.col("as1", ui.Box { w: .Fill, style: s1 }) { mut v => draw_info_tile(mut v, "a1", "STEP 1", "Checks files aren't damaged", d) }
+            v.col("as2", ui.Box { w: .Fill, style: s2 }) { mut v => draw_info_tile(mut v, "a2", "STEP 2", "Restores original dates", d) }
+            v.col("as3", ui.Box { w: .Fill, style: s3 }) { mut v => draw_info_tile(mut v, "a3", "STEP 3", "Removes duplicate copies", d) }
+        }
+    }
+}
+
+// ─── Step 2: Review & Save ───────────────────────────────────────────────────
+
+priv fn draw_choice_card(mut v: ui.View<Msg>, key: str, title: str, desc: str, selected: bool, d: bool, move msg: Msg) {
+    let bg = if selected { c_accent_soft(d) } else { c_surface(d) }
+    let bdr = if selected { c_accent() } else { c_border(d) }
+    let tc = if selected { c_accent_ink(d) } else { c_ink(d) }
+    let st = v.style(ui.Style {
+        bg: .Some(bg),
+        hover_bg: .Some(c_accent_soft(d)),
+        pressed_bg: .Some(c_accent().with_alpha(0.22)),
+        border: .Some(bdr),
+        hover_border: .Some(c_accent().with_alpha(0.6)),
+        border_w: 1.0,
+        radius: 8.0,
+        pad: ui.Insets.all(14.0),
+        shadow_blur: if selected { 10.0 } else { 0.0 },
+        shadow_dy: if selected { 2.0 } else { 0.0 },
+        shadow_alpha: if selected { 0.16 } else { 0.0 },
+    })
+    let ts = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_BOLD), color: .Some(tc) })
+    let ds = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_muted(d)) })
+    v.col(key, ui.Box { w: .Fill, h: .Fixed { pt: 72.0 }, gap: 5.0, justify: .Center, style: st }) { mut v =>
+        v.on_click(move msg)
+        v.text("t", title, ts)
+        v.text("d", desc, ds)
+    }
+}
+
+priv fn draw_review_step(s: AppState, mut v: ui.View<Msg>, theme: ui.tokens.Theme) {
+    let d = s.dark_mode
+    let cta_st = primary_btn_st(mut v)
+    let sec_st = secondary_btn_st(mut v, d)
+    let ex_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_accent_ink(d)) })
+    let hint_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_muted(d)) })
+    let src_kind = if s.is_zip_source { "Multi-part ZIPs are combined automatically" } else { "Unzipped Takeout folder" }
+
+    let rev_pad = ui.Insets { left: 0.0, top: 2.0, right: 0.0, bottom: 8.0, specified: true }
+    v.col("rev_wrap", ui.Box { w: .Fill, gap: 12.0, pad: rev_pad }) { mut v =>
+        draw_card(mut v, "rev_src", "Selected Export (${src_kind})", win_path(s.source_field.value), d) { mut v =>
+            v.row("rs_b", ui.Box { gap: 8.0 }) { mut v =>
+                v.button_styled("rs_z", "Change ZIP...", sec_st, Msg.BrowseZip)
+                v.button_styled("rs_f", "Change Folder...", sec_st, Msg.BrowseFolder)
+            }
+        }
+
+        draw_card(mut v, "rev_org", "How should we organize your photos?", "Choose a folder layout. Example path updates live below.", d) { mut v =>
+            v.row("org_cards", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                draw_choice_card(mut v, "m0", "By Year / Month", "Sorted by year & month", s.mode_index == 0, d, Msg.PickMode { index: 0 })
+                draw_choice_card(mut v, "m1", "Keep Albums", "Keeps your album folders", s.mode_index == 1, d, Msg.PickMode { index: 1 })
+                draw_choice_card(mut v, "m2", "One Single Folder", "All photos together, no subfolders", s.mode_index == 2, d, Msg.PickMode { index: 2 })
+            }
+            v.text("ex_path", "Example: ${preview_example_path(s.output_field.value, s.mode_index)}", ex_st)
+        }
+
+        draw_card(mut v, "rev_dst", "Where should we save the restored copy?", "Defaults next to your export. Your original files are never changed.", d) { mut v =>
+            v.row("dst_r", ui.Box { w: .Fill, gap: 8.0, align: .End }) { mut v =>
+                ui.kit.field(mut v, "output_field", "Destination folder", s.output_field, theme) { move ch =>
+                    Msg.OutputChanged { change: move ch }
+                }
+                v.button_styled("dst_b", "Browse...", sec_st, Msg.BrowseOutput)
+            }
+        }
+
+        v.col("rev_act_col", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            v.row("rev_actions", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                v.button_styled("act_go", "Restore Photos", cta_st, Msg.RunRestore)
+                v.button_styled("act_prev", "Preview First", sec_st, Msg.RunPreview)
+                let gst = ghost_btn_st(mut v, d)
+                v.button_styled("act_back", "Change Files", gst, Msg.ResetFlow)
+            }
+            v.text("rev_hint", "Preview First checks photo counts and duplicates without copying any files.", hint_st)
+        }
+    }
+}
+
+// ─── Step 3: Live Progress, Finish & Error ──────────────────────────────────
+
+priv fn draw_working_step(s: AppState, mut v: ui.View<Msg>, d: bool) {
+    let sub_lbl = if !s.work_current_file.is_empty() {
+        s.work_current_file.clone()
+    } else if s.pending_preview {
+        "Checking your photos without copying any files..."
+    } else {
+        "Please keep this window open while we restore your photos."
+    }
+    let bar_bg_st = v.style(ui.Style { bg: .Some(c_subtle(d)), border: .Some(c_border(d)), border_w: 1.0, radius: 6.0 })
+    let fill_st = v.style(ui.Style { bg: .Some(c_accent()), radius: 6.0 })
+    let clamped_pct = if s.work_pct > 100 { 100 } else { s.work_pct }
+    let fill_w: f32 = if clamped_pct == 0 { 8.0 } else { (clamped_pct.to_f32() / 100.0) * 600.0 }
+    let pct_st = v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_BOLD), color: .Some(c_accent_ink(d)) })
+    let stg_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(c_ink(d)) })
+    let counter_txt = if s.work_total > 0 {
+        "Step ${s.work_stage} of 5  ·  ${s.work_done} / ${s.work_total} photos"
+    } else {
+        "Step ${s.work_stage} of 5"
+    }
+    let sec_st = secondary_btn_st(mut v, d)
+
+    v.col("work_wrap", ui.Box { w: .Fill, gap: 14.0 }) { mut v =>
+        draw_card(mut v, "work_card", s.work_label, sub_lbl, d) { mut v =>
+            v.row("work_top", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.text("w_lbl", counter_txt, stg_st)
+                v.text("w_pct", "${clamped_pct}%", pct_st)
+            }
+            v.row("w_track", ui.Box { w: .Fixed { pt: 600.0 }, h: .Fixed { pt: 12.0 }, style: bar_bg_st, align: .Center }) { mut v =>
+                v.col("w_fill", ui.Box { w: .Fixed { pt: fill_w }, h: .Fixed { pt: 10.0 }, style: fill_st }) { mut _v => {} }
+            }
+            v.row("w_bot", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.row("w_pills", ui.Box { gap: 8.0 }) { mut v =>
+                    draw_pill(mut v, "wp1", "1. Check", if s.work_stage > 1 { c_ok_bg(d) } else if s.work_stage == 1 { c_accent_soft(d) } else { c_subtle(d) }, if s.work_stage > 1 { c_ok_ink(d) } else if s.work_stage == 1 { c_accent_ink(d) } else { c_muted(d) })
+                    draw_pill(mut v, "wp2", "2. Unpack", if s.work_stage > 2 { c_ok_bg(d) } else if s.work_stage == 2 { c_accent_soft(d) } else { c_subtle(d) }, if s.work_stage > 2 { c_ok_ink(d) } else if s.work_stage == 2 { c_accent_ink(d) } else { c_muted(d) })
+                    draw_pill(mut v, "wp3", "3. Match", if s.work_stage > 3 { c_ok_bg(d) } else if s.work_stage == 3 { c_accent_soft(d) } else { c_subtle(d) }, if s.work_stage > 3 { c_ok_ink(d) } else if s.work_stage == 3 { c_accent_ink(d) } else { c_muted(d) })
+                    draw_pill(mut v, "wp4", "4. Copy", if s.work_stage > 4 { c_ok_bg(d) } else if s.work_stage == 4 { c_accent_soft(d) } else { c_subtle(d) }, if s.work_stage > 4 { c_ok_ink(d) } else if s.work_stage == 4 { c_accent_ink(d) } else { c_muted(d) })
+                    draw_pill(mut v, "wp5", "5. Dates", if s.work_stage >= 5 { c_accent_soft(d) } else { c_subtle(d) }, if s.work_stage >= 5 { c_accent_ink(d) } else { c_muted(d) })
+                }
+                if s.work_stage <= 4 {
+                    let cancel_lbl = if s.cancel_requested { "Stopping..." } else { "Cancel" }
+                    v.button_styled("w_cancel", cancel_lbl, sec_st, Msg.CancelWork)
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_done_step(s: AppState, mut v: ui.View<Msg>) {
+    let d = s.dark_mode
+    let cta_st = primary_btn_st(mut v)
+    let sec_st = secondary_btn_st(mut v, d)
+    let err_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(c_err_ink(d)) })
+    if s.last_summary is .Some(sum) {
+        let is_prev = sum.dry_run
+        let title = if is_prev { "Preview finished — no files were copied" } else { "Your photo library is restored" }
+        let sub = if is_prev {
+            "Everything looks good. Click Restore Photos Now when you're ready to save your copies."
+        } else {
+            "Saved to ${win_path(sum.output_path)} in ${format_duration(s.last_elapsed_sec)}. Double-check the folder before deleting your original ZIPs."
+        }
+        let en = enter_st(mut v)
+        v.col("done_wrap", ui.Box { w: .Fill, gap: 14.0, style: en }) { mut v =>
+            draw_card(mut v, "done_hdr", title, sub, d) { mut v =>
+                v.row("d_pills", ui.Box { gap: 8.0 }) { mut v =>
+                    draw_pill(mut v, "p1", "Saved: ${sum.processed_ok}", c_ok_bg(d), c_ok_ink(d))
+                    draw_pill(mut v, "p2", "Duplicates removed: ${sum.duplicates_removed}", c_subtle(d), c_muted(d))
+                    let und_bg = if sum.undated_files > 0 { c_warn_bg(d) } else { c_ok_bg(d) }
+                    let und_fg = if sum.undated_files > 0 { c_warn_ink(d) } else { c_ok_ink(d) }
+                    draw_pill(mut v, "p3", "Missing dates: ${sum.undated_files}", und_bg, und_fg)
+                    draw_pill(mut v, "p4", "Extra info files skipped: ${s.last_orphans}", c_subtle(d), c_muted(d))
+                }
+            }
+            draw_card(
+                mut v,
+                "done_next",
+                "What to do next",
+                "Google Takeout sometimes includes leftover album info files or Archive copies — skipping those is normal.",
+                d,
+            ) { mut v =>
+                v.row("d_btns", ui.Box { gap: 10.0, align: .Center }) { mut v =>
+                    if is_prev {
+                        v.button_styled("d_go", "Restore Photos Now", cta_st, Msg.RunRestore)
+                    } else {
+                        v.button_styled("d_open", "Open Restored Photos", cta_st, Msg.OpenOutputFolder)
+                        v.button_styled("d_rep", "Open Report", sec_st, Msg.OpenReportFile)
+                        let copy_lbl = if s.path_copied { "Copied!" } else { "Copy Path" }
+                        v.button_styled("d_cpy", copy_lbl, sec_st, Msg.CopyOutputPath)
+                    }
+                    v.button_styled("d_new", "Restore Another", sec_st, Msg.ResetFlow)
+                }
+                if !s.open_error.is_empty() {
+                    v.text("d_oerr", s.open_error, err_st)
+                }
+            }
+            let acc_lbl = if s.report_open { "Hide Details" } else { "Show Details" }
+            let acc_st = ghost_btn_st(mut v, d)
+            v.col("acc_wrap", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                v.row("acc_hdr", ui.Box { w: .Hug }) { mut v =>
+                    v.button_styled("acc_btn", acc_lbl, acc_st, Msg.ToggleReportPreview)
+                }
+                if s.report_open {
+                    let rev_st = enter_st(mut v)
+                    v.col("acc_body", ui.Box { w: .Fill, style: rev_st }) { mut v =>
+                        draw_card(mut v, "acc_card", "Summary Details", "Your original export was not modified.", d) { mut v =>
+                            let ds = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted(d)) })
+                            v.col("acc_lines", ui.Box { gap: 4.0 }) { mut v =>
+                                v.text("l1", "Total files checked: ${sum.total_input_files}", ds)
+                                v.text("l2", "Photos & videos saved: ${sum.processed_ok}", ds)
+                                v.text("l3", "Duplicates removed: ${sum.duplicates_removed}", ds)
+                                v.text("l4", "Items missing a date: ${sum.undated_files}", ds)
+                                v.text("l5", "Unused Google info files: ${s.last_orphans}", ds)
+                                v.text("l6", "Time taken: ${format_duration(s.last_elapsed_sec)}", ds)
+                                v.text("l7", "Saved to: ${win_path(sum.output_path)}", ds)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_error_step(s: AppState, mut v: ui.View<Msg>) {
+    let d = s.dark_mode
+    let cta_st = primary_btn_st(mut v)
+    let sec_st = secondary_btn_st(mut v, d)
+    let is_prev = s.pending_preview
+    draw_card(mut v, "err_card", "Couldn't finish this step", s.error_message, d) { mut v =>
+        v.row("eb", ui.Box { gap: 10.0 }) { mut v =>
+            if is_prev {
+                v.button_styled("e_retry", "Try Preview Again", cta_st, Msg.RunPreview)
+            } else {
+                v.button_styled("e_retry", "Try Again", cta_st, Msg.RunRestore)
+            }
+            v.button_styled("e_reset", "Choose Different Files", sec_st, Msg.ResetFlow)
+        }
+    }
+}
+
+// ─── Redesigned History Page (KPI Bar + Filters + Clean 3-Line Cards) ───────
+
+priv fn draw_history_filter_pill(mut v: ui.View<Msg>, key: str, label: str, active: bool, d: bool, index: u64) {
+    let bg = if active { c_accent_soft(d) } else { c_subtle(d) }
+    let fg = if active { c_accent_ink(d) } else { c_muted(d) }
+    let bdr = if active { c_accent().with_alpha(0.45) } else { c_border(d) }
+    let st = v.style(ui.Style {
+        bg: .Some(bg),
+        hover_bg: .Some(c_accent_soft(d)),
+        border: .Some(bdr),
+        border_w: 1.0,
+        radius: 999.0,
+        pad: ui.Insets.xy(12.0, 6.0),
+    })
+    let ts = v.style(ui.Style {
+        font: ui.Font.sized(12.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }),
+        color: .Some(fg),
+        text_trim: .Cap,
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, style: st, align: .Center }) { mut v =>
+        v.on_click(Msg.SetHistoryFilter { index: index })
+        v.text("t", label, ts)
+    }
+}
+
+priv fn draw_history(s: AppState, mut v: ui.View<Msg>) {
+    let d = s.dark_mode
+    let cta_st = primary_btn_st(mut v)
+    let sec_st = secondary_btn_st(mut v, d)
+    let dng_st = danger_btn_st(mut v, d)
+    let gst_st = ghost_btn_st(mut v, d)
+    let src_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_BOLD), color: .Some(c_ink(d)) })
+    let meta_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted(d)) })
+    let date_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_muted(d)) })
+    let err_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(c_err_ink(d)) })
+    let en = enter_st(mut v)
+
+    v.col("h_wrap", ui.Box { w: .Fill, gap: 14.0, style: en }) { mut v =>
+        if s.history.len() == 0 {
+            let empty_st = card_st(mut v, d, 12.0, 32.0)
+            let eh_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_BOLD), color: .Some(c_ink(d)) })
+            v.col("h_empty", ui.Box { w: .Fill, gap: 10.0, align: .Center, style: empty_st }) { mut v =>
+                v.text("et", "No past runs yet", eh_st)
+                v.text("ep", "When you preview or restore a Google Takeout export, the summary appears here automatically.", meta_st)
+                v.button_styled("e_start", "Start a Restore", cta_st, Msg.SelectScreen { screen: .Restore })
+            }
+        } else {
+            // 1. Summary KPI Row (3 equal tiles)
+            let restored_cnt = count_history_by_kind(s.history.view_of(), false)
+            let preview_cnt = count_history_by_kind(s.history.view_of(), true)
+            let total_saved = total_restored_photos(s.history.view_of())
+            let total_dups = total_duplicates_removed(s.history.view_of())
+            v.row("h_kpis", ui.Box { w: .Fill, gap: 10.0 }) { mut v =>
+                draw_stat_tile(mut v, "hk1", "TOTAL RUNS", "${s.history.len()}", d)
+                draw_stat_tile(mut v, "hk2", "PHOTOS SAVED", "${total_saved}", d)
+                draw_stat_tile(mut v, "hk3", "DUPLICATES REMOVED", "${total_dups}", d)
+            }
+
+            // 2. Inline Clear History confirmation (prevents accidental wipe)
+            if s.confirm_clear_history {
+                draw_card(
+                    mut v,
+                    "h_confirm",
+                    "Clear all ${plural_runs(s.history.len())} from history?",
+                    "This only removes the log shown here. Your restored photos will NOT be deleted.",
+                    d,
+                ) { mut v =>
+                    v.row("hc_btns", ui.Box { gap: 8.0 }) { mut v =>
+                        v.button_styled("hc_yes", "Delete All Records", dng_st, Msg.ConfirmClearHistory)
+                        v.button_styled("hc_no", "Keep History", sec_st, Msg.CancelClearHistory)
+                    }
+                }
+            }
+
+            // 3. Filter pills bar
+            v.row("h_filters", ui.Box { w: .Fill, gap: 8.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.row("hf_left", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    draw_history_filter_pill(mut v, "hf0", "All (${s.history.len()})", s.history_filter == 0, d, 0)
+                    draw_history_filter_pill(mut v, "hf1", "Restored (${restored_cnt})", s.history_filter == 1, d, 1)
+                    draw_history_filter_pill(mut v, "hf2", "Previews (${preview_cnt})", s.history_filter == 2, d, 2)
+                }
+                v.text("hf_cnt", "${plural_runs(s.history.len())}", date_st)
+            }
+
+            if !s.open_error.is_empty() {
+                v.text("h_oerr", s.open_error, err_st)
+            }
+
+            // 4. Clean 3-line cards (newest first!)
+            let shown: u64 = 0
+            let total = s.history.len()
+            for rev_i in 0..total {
+                let i = total - 1 - rev_i
+                let h = s.history[i].clone()
+                if !history_matches_filter(h.clone(), s.history_filter) { continue }
+                shown += 1
+                let badge_bg = if h.is_preview { c_warn_bg(d) } else { c_ok_bg(d) }
+                let badge_fg = if h.is_preview { c_warn_ink(d) } else { c_ok_ink(d) }
+                let badge_lbl = if h.is_preview { "Preview" } else { "Restored" }
+                let src_name = takeoutfixer_blood.classify.basename(h.input_path)
+                let title_name = if src_name.is_empty() { win_path(h.input_path.clone()) } else { src_name }
+                let stats_line = if h.is_preview {
+                    "${h.processed} found  ·  ${h.duplicates} duplicates  ·  ${h.undated} missing dates  ·  ${h.mode_label}"
+                } else {
+                    "${h.processed} saved  ·  ${h.duplicates} duplicates  ·  ${h.undated} missing dates  ·  ${h.mode_label}  ·  ${format_duration(h.elapsed_sec)}"
+                }
+                let when_lbl = if h.run_date_label.is_empty() { "Earlier run" } else { h.run_date_label.clone() }
+                let is_open = s.history_expanded == i.to_i64()
+                let card_box_st = card_st(mut v, d, 12.0, 16.0)
+                let out_line = if h.is_preview {
+                    "Preview only — no files copied"
+                } else {
+                    "Saved to: ${win_path(h.output_path.clone())}"
+                }
+                let cpy_lbl = if s.history_copied_path == h.output_path { "Copied!" } else { "Copy Path" }
+
+                v.col_ix(i, ui.Box { w: .Fill, gap: 10.0, style: card_box_st }) { mut v =>
+                    // Line 1: status pill + source filename + right-aligned timestamp
+                    v.row("hl1", ui.Box { w: .Fill, gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.row("hl1_l", ui.Box { w: .Fill, gap: 10.0, align: .Center }) { mut v =>
+                            draw_pill(mut v, "hs", badge_lbl, badge_bg, badge_fg)
+                            v.text("hn", title_name, src_st)
+                        }
+                        v.text("hd", when_lbl, date_st)
+                    }
+                    // Line 2: clean dot-separated metrics
+                    v.text("hl2", stats_line, meta_st)
+                    // Line 3: path + aligned actions
+                    v.row("hl3", ui.Box { w: .Fill, gap: 10.0, align: .Center, justify: .SpaceBetween }) { mut v =>
+                        v.text("hp", out_line, date_st)
+                        v.row("ha", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                            if !h.is_preview {
+                                v.button_styled("ho", "Open Folder", sec_st, Msg.OpenHistoryFolder { path: h.output_path.clone() })
+                                v.button_styled("hr", "Report", sec_st, Msg.OpenHistoryReport { path: h.output_path.clone() })
+                                v.button_styled("hc", cpy_lbl, gst_st, Msg.CopyHistoryPath { path: h.output_path.clone() })
+                            }
+                            let d_lbl = if is_open { "Hide Details" } else { "Details" }
+                            v.button_styled("htgl", d_lbl, gst_st, Msg.ToggleHistoryDetails { index: i.to_i64() })
+                        }
+                    }
+                    // Expandable details drawer
+                    if is_open {
+                        let det_st = v.style(ui.Style { bg: .Some(c_subtle(d)), radius: 8.0, pad: ui.Insets.all(12.0) })
+                        v.col("hdet", ui.Box { w: .Fill, gap: 4.0, style: det_st }) { mut v =>
+                            v.text("dl1", "Source: ${win_path(h.input_path)}", date_st)
+                            v.text("dl2", "Total files checked: ${h.total_files}", date_st)
+                            v.text("dl3", "Unused Google info files: ${h.orphans}", date_st)
+                            v.text("dl4", "Folder layout: ${h.mode_label}", date_st)
+                        }
+                    }
+                }
+            }
+            if shown == 0 {
+                draw_card(mut v, "hf_none", "Nothing in this filter", "Try switching back to All to see all past runs.", d) { mut v =>
+                    v.button_styled("hf_all", "Show All Runs", sec_st, Msg.SetHistoryFilter { index: 0 })
+                }
+            }
+        }
+    }
+}
+
+// ─── Settings Page ───────────────────────────────────────────────────────────
+
+priv fn draw_settings(s: AppState, mut v: ui.View<Msg>) {
+    let d = s.dark_mode
+    let sec_st = secondary_btn_st(mut v, d)
+    let hint_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_muted(d)) })
+    let en = enter_st(mut v)
+    v.col("s_wrap", ui.Box { w: .Fill, gap: 14.0, style: en }) { mut v =>
+        draw_card(mut v, "s_app", "Appearance", "Choose how TakeoutFixer looks on your PC.", d) { mut v =>
+            draw_toggle_row(mut v, "sw_dark", "Dark mode", "Easy on the eyes in low light.", s.dark_mode, d, Msg.ToggleTheme)
+        }
+        draw_card(mut v, "s_def", "Default Folder Layout", "Automatically selected whenever you start a new restore.", d) { mut v =>
+            draw_layout_segments(mut v, "def_seg", s.default_mode_index, d)
+        }
+        draw_card(mut v, "s_tmp", "Files & Cleanup", "Control extra photo detail files and temporary folders.", d) { mut v =>
+            v.col("s_tmp_col", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+                draw_toggle_row(mut v, "sw_xmp", "Save extra detail files (.xmp) for photo apps", "Keep off unless you use Lightroom, digiKam, or similar software.", s.write_xmp_sidecars, d, Msg.ToggleWriteXmp)
+                draw_toggle_row(mut v, "sw_clean", "Delete temporary files after finishing", "Frees disk space automatically after unpacking ZIP files.", s.auto_clean_workspace, d, Msg.ToggleAutoClean)
+            }
+        }
+        draw_card(mut v, "s_upd", "Updates", "Choose which release channel to check on GitHub.", d) { mut v =>
+            v.col("s_upd_col", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+                draw_channel_segments(mut v, "ch_seg", s.update_channel, d)
+                draw_toggle_row(mut v, "sw_au", "Remind me to check for updates", "Off by default so TakeoutFixer stays completely offline until you check.", s.auto_check_updates, d, Msg.ToggleAutoCheckUpdates)
+            }
+        }
+        v.row("s_footer", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+            v.text("s_fh", "Settings are saved automatically on this PC.", hint_st)
+            v.row("sf_btns", ui.Box { gap: 8.0 }) { mut v =>
+                v.button_styled("s_data", "Open Saved Data Folder", sec_st, Msg.OpenAppDataFolder)
+                v.button_styled("s_rst", "Reset Settings", sec_st, Msg.ResetDefaults)
+            }
+        }
+    }
+}
+
+// ─── About, Links, Updates & Legal Page ──────────────────────────────────────
+
+priv fn draw_link_row(mut v: ui.View<Msg>, key: str, title: str, desc: str, d: bool, url: str) {
+    let st = v.style(ui.Style {
+        bg: .Some(c_subtle(d)),
+        hover_bg: .Some(c_accent_soft(d)),
+        border: .Some(c_border(d)),
+        border_w: 1.0,
+        radius: 8.0,
+        pad: ui.Insets.xy(14.0, 10.0),
+    })
+    let ts = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_MEDIUM), color: .Some(c_ink(d)) })
+    let ds = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(c_muted(d)) })
+    let ars = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_BOLD), color: .Some(c_accent_ink(d)) })
+    v.row(key, ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween, style: st }) { mut v =>
+        v.on_click(Msg.OpenUrl { url: url.clone() })
+        v.col("lt", ui.Box { gap: 2.0 }) { mut v =>
+            v.text("t", title, ts)
+            v.text("d", desc, ds)
+        }
+        v.text("arr", "Open ↗", ars)
+    }
+}
+
+priv fn draw_about_legal_pill(mut v: ui.View<Msg>, key: str, label: str, active: bool, d: bool, index: u64) {
+    let bg = if active { c_accent_soft(d) } else { c_subtle(d) }
+    let fg = if active { c_accent_ink(d) } else { c_muted(d) }
+    let bdr = if active { c_accent().with_alpha(0.45) } else { c_border(d) }
+    let st = v.style(ui.Style {
+        bg: .Some(bg),
+        hover_bg: .Some(c_accent_soft(d)),
+        border: .Some(bdr),
+        border_w: 1.0,
+        radius: 999.0,
+        pad: ui.Insets.xy(12.0, 6.0),
+    })
+    let ts = v.style(ui.Style {
+        font: ui.Font.sized(12.0, if active { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }),
+        color: .Some(fg),
+        text_trim: .Cap,
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, style: st, align: .Center }) { mut v =>
+        v.on_click(Msg.SetLegalSection { index: index })
+        v.text("t", label, ts)
+    }
+}
+
+priv fn draw_about(s: AppState, mut v: ui.View<Msg>) {
+    let d = s.dark_mode
+    let cta_st = primary_btn_st(mut v)
+    let sec_st = secondary_btn_st(mut v, d)
+    let name_st = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_BOLD), color: .Some(c_ink(d)) })
+    let body_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted(d)) })
+    let ok_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(c_ok_ink(d)) })
+    let upd_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(c_accent_ink(d)) })
+    let en = enter_st(mut v)
+
+    v.col("ab_wrap", ui.Box { w: .Fill, gap: 14.0, style: en }) { mut v =>
+        // 1. Identity & Update Channel Card
+        let id_st = card_st(mut v, d, 12.0, 18.0)
+        v.col("ab_id", ui.Box { w: .Fill, gap: 14.0, style: id_st }) { mut v =>
+            v.row("ab_top", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.row("ab_brand", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                    draw_brand_logo(mut v, "ab_logo")
+                    v.col("ab_bt", ui.Box { gap: 2.0 }) { mut v =>
+                        v.text("abt", "TakeoutFixer", name_st)
+                        v.text("abv", "Version ${app_version()}  ·  Build ${app_build_date()}  ·  Windows x64", body_st)
+                    }
+                }
+                v.row("ab_ubtns", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                    if s.update_has_new && !s.update_download_url.is_empty() {
+                        v.button_styled("ab_dl", "Download ${s.update_latest_ver}", cta_st, Msg.OpenUrl { url: s.update_download_url.clone() })
+                    }
+                    v.button_styled("ab_chk", "Check for Updates", sec_st, Msg.CheckUpdates)
+                }
+            }
+            v.row("ab_pills", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                let ch_lbl = if s.update_channel == 1 { "Channel: Beta" } else { "Channel: Stable" }
+                draw_pill(mut v, "ap1", ch_lbl, c_accent_soft(d), c_accent_ink(d))
+                draw_pill(mut v, "ap2", "MIT License", c_subtle(d), c_muted(d))
+                draw_pill(mut v, "ap3", "100% Local Processing", c_ok_bg(d), c_ok_ink(d))
+            }
+            if !s.update_status.is_empty() {
+                v.text("ab_ust", s.update_status, if s.update_has_new { upd_st } else { ok_st })
+            }
+        }
+
+        // 2. Contact, Support & Source Code
+        draw_card(mut v, "ab_links", "Support & Source Code", "Reach the author, report bugs, or explore the open-source repository.", d) { mut v =>
+            v.col("abl_col", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                draw_link_row(mut v, "lk_gh", "GitHub Repository", "Browse source code, star the project, or contribute.", d, url_github())
+                draw_link_row(mut v, "lk_gd", "User Guide & Export Help", "Step-by-step instructions for exporting Google Photos.", d, url_guide())
+                draw_link_row(mut v, "lk_is", "Report a Bug or Suggest a Feature", "Open an issue on GitHub so we can fix or add it.", d, url_issues())
+                draw_link_row(mut v, "lk_rl", "Release Notes & All Downloads", "See what changed in every version.", d, url_releases())
+                draw_link_row(mut v, "lk_au", "Created by Tejas Bhor", "github.com/tejasbhor", d, url_author())
+            }
+        }
+
+        // 3. License, Privacy & Terms (in-app readable, zero broken links)
+        draw_card(mut v, "ab_legal", "Legal & Privacy", "Read how TakeoutFixer protects your photos and its software license.", d) { mut v =>
+            v.row("leg_tabs", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                draw_about_legal_pill(mut v, "lg1", "Privacy Policy", s.legal_section == 1, d, 1)
+                draw_about_legal_pill(mut v, "lg2", "MIT License", s.legal_section == 2, d, 2)
+                draw_about_legal_pill(mut v, "lg3", "Terms & Safety", s.legal_section == 3, d, 3)
+                draw_about_legal_pill(mut v, "lg4", "Third-Party Notices", s.legal_section == 4, d, 4)
+            }
+            if s.legal_section > 0 {
+                let box_st = v.style(ui.Style { bg: .Some(c_subtle(d)), radius: 8.0, pad: ui.Insets.all(14.0) })
+                let ttl_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_BOLD), color: .Some(c_ink(d)) })
+                let (lt, lb1, lb2) = match s.legal_section {
+                    1 => (
+                        "Privacy Policy",
+                        "Your photos, videos, filenames, and location data never leave your computer. All scanning, date matching, and copying run 100% locally on your PC with zero analytics or tracking.",
+                        "TakeoutFixer only connects to the internet when you click Check for Updates (querying GitHub Releases for the latest version number) or when you open a link in your browser."
+                    ),
+                    2 => (
+                        "MIT License — Copyright (c) 2026 Tejas Bhor",
+                        "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, subject to including this copyright notice and permission notice.",
+                        "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT."
+                    ),
+                    3 => (
+                        "Terms & Safety Notice",
+                        "TakeoutFixer always writes restored copies to a separate destination folder and never modifies or deletes your original Google Takeout ZIP files.",
+                        "Always keep your original backup until you have checked the restored photo count, dates, and albums in your gallery app."
+                    ),
+                    _ => (
+                        "Third-Party Notices",
+                        "Built with Blood 0.0.28 and its standard packages (zip, ui, ui.app, ui.tokens) for native Windows 11 rendering.",
+                        "Packaged with Inno Setup 6. Google Photos and Google Takeout are trademarks of Google LLC; TakeoutFixer is an independent open-source utility."
+                    ),
+                }
+                v.col("leg_body", ui.Box { w: .Fill, gap: 6.0, style: box_st }) { mut v =>
+                    v.text("lt", lt, ttl_st)
+                    v.text("lb1", lb1, body_st)
+                    v.text("lb2", lb2, body_st)
+                }
+            }
+        }
+    }
+}
+
+// ─── Main Shell ──────────────────────────────────────────────────────────────
+
+pub fn draw(s: AppState, mut v: ui.View<Msg>) {
+    let d = s.dark_mode
+    let theme = active_theme(d)
+    let root_st = v.style(ui.Style { bg: .Some(c_canvas(d)) })
+    let title_st = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_BOLD), color: .Some(c_ink(d)) })
+    let sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(c_muted(d)) })
+    let sec_st = secondary_btn_st(mut v, d)
+
+    let title = match s.screen {
+        .History => "History",
+        .Settings => "Settings",
+        .About => "About",
+        .Restore => "Restore Photos",
+    }
+    let subtitle = match s.screen {
+        .History => "Past previews and completed photo restores saved on this PC.",
+        .Settings => "Appearance, default layout, cleanup, and update preferences.",
+        .About => "Version info, updates, source code, support links, and legal notices.",
+        .Restore => match s.step {
+            .Select => "Bring back original dates and organize your Google Photos export.",
+            .Review => "Confirm where your restored photos should go.",
+            .Working => "Working on your export — live progress below.",
+            .Done => "All done — review your summary below.",
+            .Error => "Fix the issue below and try again.",
+        },
+    }
+
+    v.row("root", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: root_st }) { mut v =>
+        draw_rail(s, mut v)
+        ui.kit.divider_v(mut v, "rail_rule", theme)
+        v.col("pane", ui.Box { w: .Fill, h: .Fill, gap: 14.0, pad: ui.Insets.all(24.0) }) { mut v =>
+            v.row("hdr_row", ui.Box { w: .Fill, align: .Center, justify: .SpaceBetween }) { mut v =>
+                v.col("hdr", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                    v.text("ht", title, title_st)
+                    v.text("hs", subtitle, sub_st)
+                }
+                if s.screen == .History && s.history.len() > 0 && !s.confirm_clear_history {
+                    v.button_styled("h_clr_hdr", "Clear History", sec_st, Msg.RequestClearHistory)
+                }
+            }
+            if s.screen == .Restore {
+                draw_stepper(s.step, mut v, d)
+            }
+            let scroll_st = v.style(ui.Style { overscroll: .Stretch })
+            v.scroll("scroll", ui.Box { w: .Fill, h: .Fill, style: scroll_st }) { mut v =>
+                match s.screen {
+                    .History => draw_history(s, mut v),
+                    .Settings => draw_settings(s, mut v),
+                    .About => draw_about(s, mut v),
+                    .Restore => match s.step {
+                        .Review => draw_review_step(s, mut v, theme),
+                        .Working => draw_working_step(s, mut v, d),
+                        .Done => draw_done_step(s, mut v),
+                        .Error => draw_error_step(s, mut v),
+                        .Select => draw_select_step(s, mut v),
+                    },
+                }
+            }
+        }
+    }
+}
+
+pub fn on(mut s: AppState, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Fs, std.sys.Process } {
+    match move msg {
+        Msg.SelectScreen { screen } => {
+            s.screen = screen
+            s.open_error = ""
+            s.confirm_clear_history = false
+        }
+        Msg.SourceChanged { change } => { let _ = s.source_field.apply_change(change) }
+        Msg.OutputChanged { change } => { let _ = s.output_field.apply_change(change) }
+        Msg.BrowseZip => {
+            let zips = pick_zip_files_windows()
+            if zips.len() > 0 {
+                s.selected_paths = zips.clone()
+                s.is_zip_source = true
+                s.source_field.value = std.text.join(zips, "; ")
+                s.source_field.rev += 1
+                if s.output_field.value.trim().is_empty() {
+                    let parent = takeoutfixer_blood.classify.parent_dir(zips[0])
+                    let default_out = if parent.is_empty() {
+                        "TakeoutFixer_Output"
+                    } else {
+                        win_path(std.path.join(parent, "TakeoutFixer_Output"))
+                    }
+                    s.output_field.value = default_out
+                    s.output_field.rev += 1
+                }
+                s.screen = .Restore
+                s.step = .Review
+            }
+        }
+        Msg.BrowseFolder => {
+            if pick_folder_windows("Select your unzipped Google Photos Takeout folder") is .Some(folder) {
+                s.selected_paths = [folder.clone()]
+                s.is_zip_source = false
+                s.source_field.value = folder.clone()
+                s.source_field.rev += 1
+                if s.output_field.value.trim().is_empty() {
+                    let parent = takeoutfixer_blood.classify.parent_dir(folder)
+                    if !parent.is_empty() {
+                        s.output_field.value = win_path(std.path.join(parent, "TakeoutFixer_Output"))
+                        s.output_field.rev += 1
+                    }
+                }
+                s.screen = .Restore
+                s.step = .Review
+            }
+        }
+        Msg.BrowseOutput => {
+            if pick_folder_windows("Choose a destination folder") is .Some(folder) {
+                s.output_field.value = folder
+                s.output_field.rev += 1
+            }
+        }
+        Msg.PickMode { index } => { s.mode_index = index }
+        Msg.PickDefaultMode { index } => {
+            s.default_mode_index = index
+            s.mode_index = index
+            save_settings(s)
+        }
+        Msg.PickDupAction { index } => { s.dup_action_index = index }
+        Msg.PickUpdateChannel { index } => {
+            s.update_channel = index
+            s.update_status = ""
+            s.update_has_new = false
+            save_settings(s)
+        }
+        Msg.ToggleTheme => { s.dark_mode = !s.dark_mode; save_settings(s) }
+        Msg.ToggleAutoClean => { s.auto_clean_workspace = !s.auto_clean_workspace; save_settings(s) }
+        Msg.ToggleWriteXmp => { s.write_xmp_sidecars = !s.write_xmp_sidecars; save_settings(s) }
+        Msg.ToggleAutoCheckUpdates => { s.auto_check_updates = !s.auto_check_updates; save_settings(s) }
+        Msg.ResetDefaults => {
+            s.mode_index = 0
+            s.default_mode_index = 0
+            s.auto_clean_workspace = true
+            s.write_xmp_sidecars = false
+            s.update_channel = 0
+            s.auto_check_updates = false
+            save_settings(s)
+        }
+        Msg.CheckUpdates => {
+            let (ok, tag, html_url) = check_github_updates(s.update_channel)
+            if !ok {
+                s.update_has_new = false
+                s.update_latest_ver = ""
+                s.update_download_url = ""
+                s.update_status = "Couldn't check for updates. Check your internet connection or open Releases on GitHub."
+            } else if is_newer_version(app_version(), tag.clone()) {
+                s.update_has_new = true
+                s.update_latest_ver = tag.clone()
+                s.update_download_url = html_url
+                s.update_status = "Update available: ${tag} (you have v${app_version()})."
+            } else {
+                s.update_has_new = false
+                s.update_latest_ver = tag.clone()
+                s.update_download_url = ""
+                s.update_status = "You're up to date (v${app_version()})."
+            }
+        }
+        Msg.SetLegalSection { index } => {
+            s.legal_section = if s.legal_section == index { 0 } else { index }
+        }
+        Msg.OpenUrl { url } => { open_url_safe(url) }
+        Msg.OpenAppDataFolder => {
+            if !s.app_data_dir.is_empty() {
+                let _ = try { std.sys.Fs.make_dir_all(s.app_data_dir.clone())? } catch { _ => {} }
+                let _ = open_in_explorer(s.app_data_dir.clone())
+            }
+        }
+        Msg.CancelWork => { s.cancel_requested = true }
+        Msg.RunRestore => {
+            let (ts, _lbl) = current_unix_and_label()
+            s.pending_preview = false
+            s.cancel_requested = false
+            s.open_error = ""
+            s.work_start_unix = ts
+            s.work_done = 0
+            s.work_total = 0
+            s.work_current_file = ""
+            s.work_ts_buf = ""
+            s.work_media = []
+            s.work_targets = []
+            s.work_orphans = []
+            s.step = .Working
+            s.work_stage = 1
+            s.work_pct = 5
+            s.work_label = "Checking that your files are complete..."
+            cmds.after(std.time.millis(25), Msg.RunTick { stage: 1 })
+        }
+        Msg.RunPreview => {
+            let (ts, _lbl) = current_unix_and_label()
+            s.pending_preview = true
+            s.cancel_requested = false
+            s.open_error = ""
+            s.work_start_unix = ts
+            s.work_done = 0
+            s.work_total = 0
+            s.work_current_file = ""
+            s.work_ts_buf = ""
+            s.work_media = []
+            s.work_targets = []
+            s.work_orphans = []
+            s.step = .Working
+            s.work_stage = 1
+            s.work_pct = 5
+            s.work_label = "Checking that your files are complete..."
+            cmds.after(std.time.millis(25), Msg.RunTick { stage: 1 })
+        }
+        Msg.RunTick { stage } => {
+            let sources = if s.selected_paths.len() > 0 {
+                s.selected_paths.clone()
+            } else {
+                split_source_paths(s.source_field.value.trim())
+            }
+            let dst = win_path(s.output_field.value.trim())
+            if sources.len() == 0 {
+                s.step = .Error
+                s.error_message = "Please choose a Google Takeout ZIP file or folder first."
+                return
+            }
+            if !s.pending_preview && dst.is_empty() {
+                s.step = .Error
+                s.error_message = "Please choose a folder to save your restored photos."
+                return
+            }
+            let is_zip = all_are_zips(sources.view_of())
+            if !is_zip && !s.pending_preview && takeoutfixer_blood.pipeline.paths_overlap(sources[0], dst) {
+                s.step = .Error
+                s.error_message = "Please pick a save folder outside your original Google Takeout folder."
+                return
+            }
+            let effective_out = if dst.is_empty() { "${sources[0]}_out" } else { dst.clone() }
+            let work = "${effective_out}_tmp_workspace"
+
+            if s.cancel_requested {
+                if is_zip && s.auto_clean_workspace {
+                    cleanup_workspace_safe(work)
+                }
+                s.step = .Review
+                s.cancel_requested = false
+                return
+            }
+
+            if stage == 1 {
+                s.work_is_zip = is_zip
+                s.work_eff_out = effective_out.clone()
+                s.work_tmp_dir = work.clone()
+                if is_zip {
+                    let (space_ok, space_err) = check_disk_space_ok(sources.view_of(), effective_out, true)
+                    if !space_ok {
+                        s.step = .Error
+                        s.error_message = space_err
+                        return
+                    }
+                    cleanup_workspace_safe(work.clone())
+                    let expanded = takeoutfixer_blood.archive.expand_segments(sources.view_of())
+                    for i in 0..expanded.len() {
+                        let info = takeoutfixer_blood.archive.validate_zip_file(expanded[i])
+                        if !info.is_valid {
+                            s.step = .Error
+                            s.error_message = "One of your ZIP files looks damaged or incomplete. Re-download it from Google Takeout and try again."
+                            return
+                        }
+                    }
+                }
+                s.work_stage = 2
+                s.work_pct = 15
+                s.work_label = if is_zip { "Unpacking your ZIP files..." } else { "Reading your folder..." }
+                cmds.after(std.time.millis(20), Msg.RunTick { stage: 2 })
+            } else if stage == 2 {
+                if is_zip {
+                    let expanded = takeoutfixer_blood.archive.expand_segments(sources.view_of())
+                    let ok = try {
+                        std.sys.Fs.make_dir_all(work.clone())?
+                        for i in 0..expanded.len() {
+                            let _ = takeoutfixer_blood.archive.extract_zip_to(expanded[i], work.clone(), i + 1)?
+                        }
+                        true
+                    } catch {
+                        _ => false
+                    }
+                    if !ok {
+                        s.step = .Error
+                        s.error_message = "Couldn't unpack the ZIP files. Check that you have enough free disk space and try again."
+                        return
+                    }
+                }
+                s.work_stage = 3
+                s.work_pct = 30
+                s.work_label = "Finding photos, checking duplicates, and matching dates..."
+                cmds.after(std.time.millis(20), Msg.RunTick { stage: 3 })
+            } else if stage == 3 {
+                let scan_root = if is_zip { work.clone() } else { sources[0].clone() }
+                let media_entries: Vec<takeoutfixer_blood.types.FileEntry> = []
+                let sidecars: Vec<takeoutfixer_blood.types.FileEntry> = []
+                let ok = try {
+                    takeoutfixer_blood.pipeline.collect_files(scan_root.clone(), scan_root, mut media_entries, mut sidecars)?
+                    true
+                } catch {
+                    _ => false
+                }
+                if !ok {
+                    s.step = .Error
+                    s.error_message = "Couldn't read the files from your export. Check that the folder or drive is still connected."
+                    return
+                }
+                let (working_set, dups) = takeoutfixer_blood.pipeline.deduplicate_media(media_entries.view_of())
+                let match_res = takeoutfixer_blood.matcher.match_metadata(move working_set, sidecars.view_of())
+                let matched = match_res.matched_files
+                let undated: u64 = 0
+                for i in 0..matched.len() {
+                    takeoutfixer_blood.parser.parse_and_resolve(mut matched[i])
+                    if matched[i].resolved_metadata is .Some(m) {
+                        if m.timestamp_unix is .None { undated += 1 }
+                    } else {
+                        undated += 1
+                    }
+                }
+                let targets = takeoutfixer_blood.output.calculate_output_paths(matched.view_of(), effective_out, mode_for_index(s.mode_index))
+                s.work_total = matched.len()
+                s.work_done = 0
+                s.work_dups = dups
+                s.work_undated = undated
+                s.work_orphans = match_res.orphaned_sidecars
+                s.work_media = matched
+                s.work_targets = targets
+                s.work_stage = 4
+                s.work_pct = 35
+                s.work_label = if s.pending_preview {
+                    "Previewing ${s.work_total} photos..."
+                } else {
+                    "Saving ${s.work_total} photos..."
+                }
+                cmds.after(std.time.millis(15), Msg.RunTick { stage: 4 })
+            } else if stage == 4 {
+                if s.pending_preview {
+                    s.work_done = s.work_total
+                    s.work_pct = 92
+                    s.work_stage = 5
+                    s.work_label = "Finishing preview..."
+                    cmds.after(std.time.millis(20), Msg.RunTick { stage: 5 })
+                } else {
+                    let _ = try { std.sys.Fs.make_dir_all(s.work_eff_out.clone())? } catch { _ => {} }
+                    let batch_end = std.num.min(s.work_done + 8, s.work_total)
+                    for i in s.work_done..batch_end {
+                        let dest = s.work_targets[i].clone()
+                        let dir = takeoutfixer_blood.classify.parent_dir(dest)
+                        if !dir.is_empty() {
+                            let _ = try { std.sys.Fs.make_dir_all(dir)? } catch { _ => {} }
+                        }
+                        let ok_copy = try {
+                            let data = std.sys.Fs.read(s.work_media[i].source_path)?
+                            std.sys.Fs.write(dest.clone(), data)?
+                            true
+                        } catch {
+                            _ => false
+                        }
+                        if ok_copy {
+                            if s.work_media[i].resolved_metadata is .Some(m) {
+                                if s.write_xmp_sidecars {
+                                    let xmp = takeoutfixer_blood.output.render_xmp_sidecar(m.clone())
+                                    let _ = try { std.sys.Fs.write("${dest}.xmp", std.bytes.of_str(xmp))? } catch { _ => {} }
+                                }
+                                if m.timestamp_unix is .Some(ts) {
+                                    s.work_ts_buf.push("${dest}\t${ts}\n")
+                                }
+                            }
+                        }
+                        s.work_current_file = takeoutfixer_blood.classify.basename(dest)
+                    }
+                    s.work_done = batch_end
+                    if s.work_total > 0 {
+                        s.work_pct = 35 + ((s.work_done * 57) / s.work_total)
+                    }
+                    if s.work_done < s.work_total {
+                        s.work_label = "Saving photos (${s.work_done} of ${s.work_total})..."
+                        cmds.after(std.time.millis(10), Msg.RunTick { stage: 4 })
+                    } else {
+                        s.work_stage = 5
+                        s.work_pct = 94
+                        s.work_label = "Setting original photo dates..."
+                        cmds.after(std.time.millis(20), Msg.RunTick { stage: 5 })
+                    }
+                }
+            } else {
+                let sum = takeoutfixer_blood.types.RunSummary {
+                    total_input_files: s.work_total + s.work_dups,
+                    processed_ok: s.work_total,
+                    skipped: 0,
+                    errors: 0,
+                    duplicates_removed: s.work_dups,
+                    undated_files: s.work_undated,
+                    unmatched_sidecars: s.work_orphans.len(),
+                    raw_files: 0,
+                    output_path: s.work_eff_out.clone(),
+                    dry_run: s.pending_preview,
+                }
+                if !s.pending_preview {
+                    if !s.work_ts_buf.is_empty() {
+                        let ts_path = std.path.join(s.work_eff_out, "takeoutfixer_timestamps.tsv")
+                        let _ = try { std.sys.Fs.write(ts_path, std.bytes.of_str(s.work_ts_buf.clone()))? } catch { _ => {} }
+                        apply_windows_timestamps(s.work_eff_out)
+                    }
+                    let report = takeoutfixer_blood.output.render_report(sum.clone(), s.work_orphans.view_of())
+                    let report_path = std.path.join(s.work_eff_out, "takeoutfixer_report.txt")
+                    let _ = try { std.sys.Fs.write(report_path, std.bytes.of_str(report))? } catch { _ => {} }
+                }
+                if s.work_is_zip && s.auto_clean_workspace {
+                    cleanup_workspace_safe(s.work_tmp_dir)
+                }
+                let (end_ts, date_lbl) = current_unix_and_label()
+                let elapsed = if s.work_start_unix > 0 && end_ts >= s.work_start_unix { end_ts - s.work_start_unix } else { 0 }
+                s.last_orphans = sum.unmatched_sidecars
+                s.last_elapsed_sec = elapsed
+                s.last_summary = .Some(sum.clone())
+                s.work_pct = 100
+                s.step = .Done
+                s.history.push(HistoryEntry {
+                    mode_label: mode_label(s.mode_index),
+                    input_path: win_path(s.source_field.value.clone()),
+                    output_path: s.work_eff_out.clone(),
+                    total_files: sum.total_input_files,
+                    processed: sum.processed_ok,
+                    duplicates: sum.duplicates_removed,
+                    undated: sum.undated_files,
+                    orphans: sum.unmatched_sidecars,
+                    is_preview: s.pending_preview,
+                    run_date_label: date_lbl,
+                    elapsed_sec: elapsed,
+                })
+                save_history(s)
+            }
+        }
+        Msg.OpenOutputFolder => {
+            let dst = s.output_field.value.trim()
+            if !dst.is_empty() {
+                s.open_error = if open_in_explorer(dst) { "" } else { "Couldn't find that folder — it may have been moved or deleted." }
+            }
+        }
+        Msg.OpenReportFile => {
+            let dst = s.output_field.value.trim()
+            if !dst.is_empty() {
+                let rp = win_path(std.path.join(dst, "takeoutfixer_report.txt"))
+                s.open_error = if open_in_explorer(rp) { "" } else { "Couldn't find takeoutfixer_report.txt — it may have been moved or deleted." }
+            }
+        }
+        Msg.ToggleReportPreview => { s.report_open = !s.report_open }
+        Msg.CopyOutputPath => {
+            let dst = win_path(s.output_field.value.trim())
+            if !dst.is_empty() {
+                copy_to_clipboard(dst)
+                s.path_copied = true
+            }
+        }
+        Msg.CopyHistoryPath { path } => {
+            if !path.is_empty() {
+                copy_to_clipboard(win_path(path.clone()))
+                s.history_copied_path = path
+            }
+        }
+        Msg.OpenHistoryFolder { path } => {
+            if !path.is_empty() {
+                s.open_error = if open_in_explorer(path) { "" } else { "That folder was moved or deleted." }
+            }
+        }
+        Msg.OpenHistoryReport { path } => {
+            if !path.is_empty() {
+                let rp = win_path(std.path.join(path, "takeoutfixer_report.txt"))
+                s.open_error = if open_in_explorer(rp) { "" } else { "Report file wasn't found in that folder." }
+            }
+        }
+        Msg.SetHistoryFilter { index } => {
+            s.history_filter = index
+            s.history_expanded = -1
+        }
+        Msg.ToggleHistoryDetails { index } => {
+            s.history_expanded = if s.history_expanded == index { -1 } else { index }
+        }
+        Msg.RequestClearHistory => { s.confirm_clear_history = true }
+        Msg.CancelClearHistory => { s.confirm_clear_history = false }
+        Msg.ConfirmClearHistory => {
+            s.history = []
+            s.confirm_clear_history = false
+            s.history_expanded = -1
+            s.history_filter = 0
+            save_history(s)
+        }
+        Msg.ResetFlow => {
+            s.screen = .Restore
+            s.step = .Select
+            s.selected_paths = []
+            s.source_field.value = ""
+            s.source_field.rev += 1
+            s.last_summary = .None
+            s.report_open = false
+            s.path_copied = false
+            s.open_error = ""
+            s.error_message = ""
+            s.cancel_requested = false
+        }
+    }
+}
+
+pub fn launch() -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Process } {
+    let init = initial_state()
+    load_persisted(mut init)
+    ui.app.run("TakeoutFixer", 1020.0, 740.0, init, draw) { mut s, move msg, mut cmds =>
+        on(mut s, move msg, mut cmds)
+    }
+}
+
+// ─── Unit Tests ──────────────────────────────────────────────────────────────
+
+test "semver comparison handles v prefix, patches, and prereleases" {
+    assert is_newer_version("1.1.0", "1.2.0")
+    assert is_newer_version("1.1.0", "v1.1.1")
+    assert is_newer_version("1.1.0-beta.1", "1.1.0")
+    assert !is_newer_version("1.1.0", "1.1.0")
+    assert !is_newer_version("1.2.0", "1.1.9")
+    assert !is_newer_version("1.1.0", "invalid")
+}
+
+test "history pluralization, duration formatting, and KPI totals" {
+    assert plural_runs(0) == "0 runs"
+    assert plural_runs(1) == "1 run"
+    assert plural_runs(4) == "4 runs"
+    assert format_duration(0) == "< 1s"
+    assert format_duration(14) == "14s"
+    assert format_duration(132) == "2m 12s"
+    let items: Vec<HistoryEntry> = [
+        HistoryEntry { mode_label: "By Year / Month", input_path: "E:\\a.zip", output_path: "E:\\out", total_files: 10, processed: 8, duplicates: 2, undated: 0, orphans: 1, is_preview: false, run_date_label: "Jan 1, 2027 · 2:00 PM", elapsed_sec: 12 },
+        HistoryEntry { mode_label: "Keep Albums", input_path: "E:\\b.zip", output_path: "E:\\out2", total_files: 5, processed: 5, duplicates: 0, undated: 1, orphans: 0, is_preview: true, run_date_label: "Jan 1, 2027 · 2:10 PM", elapsed_sec: 2 },
+    ]
+    assert count_history_by_kind(items.view_of(), false) == 1
+    assert count_history_by_kind(items.view_of(), true) == 1
+    assert total_restored_photos(items.view_of()) == 8
+    assert total_duplicates_removed(items.view_of()) == 2
+    assert history_matches_filter(items[0].clone(), 1)
+    assert !history_matches_filter(items[1].clone(), 1)
+    assert history_matches_filter(items[1].clone(), 2)
+}
+
+test "settings and history TSV round-trip cleanly" {
+    let s = initial_state()
+    s.dark_mode = false
+    s.default_mode_index = 2
+    s.write_xmp_sidecars = true
+    s.update_channel = 1
+    s.auto_check_updates = true
+    let raw_s = serialize_settings(s)
+    let s2 = initial_state()
+    apply_settings_tsv(mut s2, raw_s)
+    assert !s2.dark_mode
+    assert s2.default_mode_index == 2
+    assert s2.write_xmp_sidecars
+    assert s2.update_channel == 1
+    assert s2.auto_check_updates
+
+    let h: Vec<HistoryEntry> = [
+        HistoryEntry { mode_label: "One Single Folder", input_path: "E:\\takeout\t1.zip", output_path: "E:\\out", total_files: 154, processed: 151, duplicates: 3, undated: 0, orphans: 4, is_preview: false, run_date_label: "Jan 1, 2027 · 2:05 PM", elapsed_sec: 14 },
+    ]
+    let parsed = parse_history_tsv(serialize_history(h.view_of()))
+    assert parsed.len() == 1
+    assert parsed[0].processed == 151
+    assert parsed[0].duplicates == 3
+    assert parsed[0].elapsed_sec == 14
+    assert parsed[0].run_date_label == "Jan 1, 2027 · 2:05 PM"
+}
+
+test "clear history requires confirmation and preview preserves mode" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let s = initial_state()
+        let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+        s.history.push(HistoryEntry { mode_label: "By Year / Month", input_path: "E:\\x.zip", output_path: "E:\\o", total_files: 1, processed: 1, duplicates: 0, undated: 0, orphans: 0, is_preview: false, run_date_label: "Today", elapsed_sec: 1 })
+        on(mut s, Msg.RequestClearHistory, mut cmds)
+        assert s.confirm_clear_history
+        assert s.history.len() == 1
+        on(mut s, Msg.CancelClearHistory, mut cmds)
+        assert !s.confirm_clear_history
+        assert s.history.len() == 1
+        on(mut s, Msg.RequestClearHistory, mut cmds)
+        on(mut s, Msg.ConfirmClearHistory, mut cmds)
+        assert s.history.len() == 0
+
+        on(mut s, Msg.RunPreview, mut cmds)
+        assert s.pending_preview
+        assert s.step == .Working
+        on(mut s, Msg.CancelWork, mut cmds)
+        assert s.cancel_requested
+    }
+}
+
+test "v1.1 restore flow resets cleanly and switches themes" {
+    provide { std.sys.MemFs, std.sys.Process.Test } {
+        let s = initial_state()
+        let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+        assert s.screen == .Restore
+        assert s.step == .Select
+        assert !s.auto_check_updates
+        assert preview_example_path("E:\\Out", 0) == "E:\\Out\\2023\\11 - November\\IMG_001.jpg"
+        assert preview_example_path("E:\\Out", 1) == "E:\\Out\\Trip 2024\\IMG_001.jpg"
+        assert preview_example_path("E:\\Out", 2) == "E:\\Out\\IMG_001.jpg"
+        on(mut s, Msg.ToggleTheme, mut cmds)
+        assert !s.dark_mode
+        on(mut s, Msg.PickMode { index: 1 }, mut cmds)
+        assert s.mode_index == 1
+        on(mut s, Msg.ResetFlow, mut cmds)
+        assert s.step == .Select
+    }
+}

@@ -1,0 +1,159 @@
+/// Pure, zero-dependency path safety & limit constants modeled after `anomalyco/bleed`'s
+/// `pkg/path_safe` and `pkg/limits`.
+///
+/// Rejects traversal (`..`), absolute paths, drive letters, NTFS ADS (`:`), NUL/control bytes,
+/// Unicode bidi-control spoofing characters (`U+202E` etc.), `.git` segments, Windows reserved
+/// device names (`CON`, `PRN`, `AUX`, `NUL`, `COM0..9`, `LPT0..9`), and excessive depth/length.
+namespace takeoutfixer_blood.safety
+
+pub const MAX_LEAF_BYTES: u64 = 255
+pub const MAX_REL_PATH_BYTES: u64 = 4096
+pub const MAX_REL_SEGMENTS: u64 = 128
+
+pub const MAX_ZIP_ENTRIES: u64 = 100000
+pub const MAX_ZIP_ARCHIVE_BYTES: u64 = 4294967296
+pub const MAX_ZIP_ENTRY_BYTES: u64 = 2147483648
+pub const MAX_ZIP_INFLATED_BYTES: u64 = 8589934592
+
+@derive(Copy, Eq)
+pub enum PathError {
+    Empty,
+    TooLong,
+    TooDeep,
+    Absolute,
+    ColonOrAds,
+    NulOrControl,
+    BidiControl,
+    DotSegment,
+    GitSegment,
+    ReservedName,
+}
+
+pub fn error_message(err: PathError) -> str {
+    match err {
+        .Empty => "path is empty",
+        .TooLong => "path exceeds maximum safe byte length",
+        .TooDeep => "path exceeds maximum folder depth",
+        .Absolute => "absolute path is not allowed",
+        .ColonOrAds => "colon or Windows alternate data stream is not allowed",
+        .NulOrControl => "control character is not allowed in path",
+        .BidiControl => "Unicode bidirectional spoofing character is not allowed",
+        .DotSegment => "parent traversal (..) segment is not allowed",
+        .GitSegment => ".git segment is not allowed",
+        .ReservedName => "Windows reserved device name is not allowed",
+    }
+}
+
+priv fn has_bidi_control(bytes: [u8]) -> bool {
+    let n = bytes.len()
+    for i in 0..n {
+        let b0 = bytes[i]
+        let rem = n - i
+        // U+061C (D8 9C)
+        if b0 == 0xD8 && rem >= 2 && bytes[i + 1] == 0x9C {
+            return true
+        }
+        // U+200E..=200F, U+202A..=202E, U+2066..=2069
+        if b0 == 0xE2 && rem >= 3 {
+            let b1 = bytes[i + 1]
+            let b2 = bytes[i + 2]
+            if b1 == 0x80 && (b2 == 0x8E || b2 == 0x8F || (b2 >= 0xAA && b2 <= 0xAE)) {
+                return true
+            }
+            if b1 == 0x81 && b2 >= 0xA6 && b2 <= 0xA9 {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn has_nul_or_control(bytes: [u8]) -> bool {
+    for i in 0..bytes.len() {
+        let b = bytes[i]
+        if b < 0x20 || b == 0x7F {
+            return true
+        }
+    }
+    false
+}
+
+priv fn is_reserved_windows_name(seg: str) -> bool {
+    let stem = std.text.ascii_lower_str(seg.split(".")[0].clone())
+    match stem {
+        "con" | "prn" | "aux" | "nul"
+        | "com0" | "com1" | "com2" | "com3" | "com4" | "com5" | "com6" | "com7" | "com8" | "com9"
+        | "lpt0" | "lpt1" | "lpt2" | "lpt3" | "lpt4" | "lpt5" | "lpt6" | "lpt7" | "lpt8" | "lpt9" => true,
+        _ => false,
+    }
+}
+
+/// Validate a relative archive entry path using the portable Bleed `path_safe` contract.
+pub fn validate_archive_path(raw: str) -> Option<PathError> {
+    let norm = raw.replace("\\", "/")
+    if norm.is_empty() {
+        return .Some(.Empty)
+    }
+    if norm.len() > MAX_REL_PATH_BYTES {
+        return .Some(.TooLong)
+    }
+    if norm.starts_with("/") {
+        return .Some(.Absolute)
+    }
+    if norm.contains(":") {
+        return .Some(.ColonOrAds)
+    }
+    let bytes = std.bytes.of_str(norm)
+    if has_nul_or_control(bytes.view_of()) {
+        return .Some(.NulOrControl)
+    }
+    if has_bidi_control(bytes.view_of()) {
+        return .Some(.BidiControl)
+    }
+    let parts = norm.split("/")
+    if parts.len() > MAX_REL_SEGMENTS {
+        return .Some(.TooDeep)
+    }
+    for i in 0..parts.len() {
+        let p = parts[i].clone()
+        if p.is_empty() {
+            continue
+        }
+        if p.len() > MAX_LEAF_BYTES {
+            return .Some(.TooLong)
+        }
+        if p == ".." {
+            return .Some(.DotSegment)
+        }
+        if std.text.ascii_lower_str(p) == ".git" {
+            return .Some(.GitSegment)
+        }
+        if is_reserved_windows_name(p) {
+            return .Some(.ReservedName)
+        }
+    }
+    .None
+}
+
+test "validate_archive_path accepts normal Google Photos paths" {
+    assert validate_archive_path("Takeout/Google Photos/Trip 2024/IMG_001.jpg") is .None
+}
+
+test "validate_archive_path blocks traversal, ADS, COM0, and .git" {
+    assert validate_archive_path("../evil.jpg") == .Some(.DotSegment)
+    assert validate_archive_path("/abs/file.jpg") == .Some(.Absolute)
+    assert validate_archive_path("photo.jpg:evil.exe") == .Some(.ColonOrAds)
+    assert validate_archive_path("album/COM0.jpg") == .Some(.ReservedName)
+    assert validate_archive_path("album/.git/config") == .Some(.GitSegment)
+}
+
+test "validate_archive_path blocks Unicode bidi RTL spoofing" {
+    // U+202E (E2 80 AE) spoofed filename
+    let raw: Vec<u8> = [
+        'p', 'h', 'o', 't', 'o',
+        0xE2, 0x80, 0xAE,
+        'g', 'p', 'j', '.', 'e', 'x', 'e',
+    ]
+    let spoofed = std.text.from_utf8(raw) catch { _ => return }
+    assert validate_archive_path(spoofed) == .Some(.BidiControl)
+}

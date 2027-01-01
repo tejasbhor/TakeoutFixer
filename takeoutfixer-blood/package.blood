@@ -1,0 +1,6 @@
+Package {
+    name: "takeoutfixer_blood"
+    version: "1.1.0"
+    entry: "takeoutfixer_blood.main"
+    deps: [Dep { name: "zip", source: .Blood }, Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }, Dep { name: "ui.app", source: .Blood, allow_ffi: true }, Dep { name: "ui.tokens", source: .Blood }]
+}
