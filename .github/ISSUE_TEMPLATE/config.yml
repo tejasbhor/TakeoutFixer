@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Export Guide & Documentation
+    url: https://github.com/tejasbhor/TakeoutFixer#readme
+    about: Step-by-step guide for exporting Google Photos and using TakeoutFixer.
+  - name: Security Vulnerability (Private)
+    url: https://github.com/tejasbhor/TakeoutFixer/security/advisories/new
+    about: Report archive, path-traversal, or injection vulnerabilities privately.

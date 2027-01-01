@@ -1,0 +1,61 @@
+name: Bug report
+description: Report a bug, wrong date match, or crash in TakeoutFixer
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Privacy reminder:** Please never upload personal photos, location metadata, or real Google Takeout archives. Use synthetic filenames and anonymized counts only.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Briefly describe the problem and what you expected to happen.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: TakeoutFixer version
+      placeholder: "e.g. 1.1.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows 11 (x64)
+        - Windows 10 (x64)
+        - macOS (planned)
+        - Linux (planned)
+        - Android (planned)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Source & mode
+      options:
+        - GUI — Single ZIP
+        - GUI — Multi-part ZIPs
+        - GUI — Unzipped folder
+        - Headless CLI (--json)
+    validations:
+      required: false
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Include the summary report counts or CLI JSON output (remove personal paths).
+      placeholder: |
+        1. Choose ...
+        2. Select layout ...
+        3. Click ...
+    validations:
+      required: false

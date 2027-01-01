@@ -1,0 +1,34 @@
+name: Feature request
+description: Suggest an improvement, new option, or platform priority
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe the workflow gap or user need.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should it work for an everyday user?
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Platform / area
+      options:
+        - Windows app
+        - Date matching / EXIF
+        - Headless CLI / AI agents
+        - macOS support
+        - Linux support
+        - Android support
+        - Documentation
+    validations:
+      required: false

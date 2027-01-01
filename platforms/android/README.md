@@ -11,5 +11,5 @@ Tauri's mobile bridge broke on Android **Scoped Storage** (Android 10–15+). Bu
   4. Summary (stats + open folder via `DocumentsContract`)
 - **ZIP streaming:** `java.util.zip.ZipInputStream` directly over `ContentResolver.openInputStream(uri)` (zero full-file RAM load).
 - **Metadata:** `androidx.exifinterface.media.ExifInterface` for JPEG/PNG/HEIF + `MediaStore.Images.Media.DATE_TAKEN` for Gallery sorting.
-- **Matching rules:** Port the exact 8-strategy waterfall from `PLATFORM_ARCHITECTURE.md` (including `.supplemental-metadata.json` and ambiguous-fuzzy safety).
+- **Matching rules:** Follow the shared 8-strategy waterfall in [`docs/architecture.md`](../../docs/architecture.md) (including `.supplemental-metadata.json` and ambiguous-fuzzy safety).
 - **Output:** Write directly into user-chosen SAF destination tree or `Pictures/TakeoutFixer/` via `MediaStore`.
