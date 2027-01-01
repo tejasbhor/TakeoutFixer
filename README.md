@@ -19,7 +19,7 @@ Clean, private, offline — zero uploads, zero accounts, zero subscriptions.
 
 </div>
 
-[![TakeoutFixer restoring original photo dates from Google Takeout](docs/demo.webp)](https://github.com/user-attachments/assets/93be7829-2f62-484c-aafc-7de3bd36306f "Play the full video")
+[![TakeoutFixer restoring original photo dates from Google Takeout](docs/demo.webp)](https://github.com/user-attachments/assets/93be7829-2f62-484c-aafc-7de3bd36306f?raw=1 "Play the full video")
 
 When you export your library with **Google Takeout**, Google strips original capture dates into separate `.json` and `.supplemental-metadata.json` files — leaving every photo stamped with today's download date.
 
