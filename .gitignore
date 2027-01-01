@@ -1,40 +1,36 @@
-# Common
-node_modules
-dist
-dist-ssr
-*.local
+# OS & Editor
 .DS_Store
 Thumbs.db
-
-# Logs
-logs
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-
-# IDEs
+desktop.ini
 .vscode/*
 !.vscode/extensions.json
-.idea
-*.suo
-*.ntvs*
-*.njsproj
-*.sln
-*.sw?
+.idea/
+*.swp
+*.local
 
-# Tauri / Rust
+# Blood compiler & build artifacts
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+dist/
+build/
+build_error.txt
+*_tmp_workspace/
+takeoutfixer-blood/takeoutfixer_blood
+
+# Third-party reference clones (never commit)
+bleed/
+
+# Logs
+logs/
+*.log
+
+# Legacy leftovers (if checking out archive branch locally)
+node_modules/
 src-tauri/target/
 src-tauri/gen/
-src-tauri/binaries/*
-!src-tauri/binaries/.gitkeep
-
-# Testing
-/coverage
-/.nyc_output
-
-# Production
-/build
-
-# Typescript
-*.tsbuildinfo
